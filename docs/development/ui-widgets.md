@@ -14,18 +14,21 @@ scrolling and momentum.
 ### Basic use
 
 ```python
-from ui.widget import ScrollList, TouchButton
+import tkinter as tk
+from ui.widget import ScrollList
 
 scroll = ScrollList(parent)
 scroll.pack(fill="both", expand=True)
 
 def render_row(parent, item):
-    # Return any widget; it is packed into the list's inner frame.
-    return TouchButton(parent, text=item["title"],
-                       command=lambda: select(item))
+    # Return a plain widget; do NOT give it its own command — selection is
+    # handled once by on_select below. A TouchButton with its own command
+    # would fire twice per tap (once from the button, once from on_select).
+    lbl = tk.Label(parent, text=item["title"], anchor="w")
+    return lbl
 
 scroll.set_items(items, render_row)
-scroll.on_select(lambda item: print("tapped", item))
+scroll.on_select(lambda item: select(item))   # fires once per tap
 scroll.on_swipe(lambda direction, velocity: print("swiped", direction))
 ```
 

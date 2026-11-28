@@ -290,33 +290,47 @@ class ScrollListMomentumUnitTests(unittest.TestCase):
         self.assertIsNone(self.list._mom_job)
         self.assertEqual(self.list._mom_speed, 0.0)
 
-    def test_momentum_stops_at_list_end(self):
-        # Momentum scrolling downward must clamp at the list end instead of
-        # running forever below it.
-        self.list._canvas.yview_moveto(0.99)
+    def test_momentum_direction_follows_flick(self):
+        # Drive momentum through _on_gesture so this also catches a flipped
+        # call site (_start_momentum(-vy) vs (vy)).
+        self.list._canvas.yview_moveto(0.0)
         self.root.update()
-        self.list._start_momentum(5000.0)
-        for _ in range(200):
+        # A flick with vy < 0 means the finger moved UP → content should keep
+        # scrolling DOWN (reveal rows below). If the direction is flipped, the
+        # list stays pinned at the top and this assertion fails.
+        self.list._on_gesture("drag_end", 0, -2000)
+        self.assertIsNotNone(self.list._mom_job)
+        for _ in range(60):
             self.list._momentum_tick()
             if self.list._mom_job is None:
                 break
+        self.assertGreater(self.list._canvas.yview()[0], 0.0)
+
+    def test_momentum_stops_at_list_end(self):
+        # Put the list at the very bottom; one momentum tick should stop it
+        # immediately (the explicit end clamp). Without the clamp the tick
+        # reschedules itself and the job stays set, so this catches removal.
+        self.list._canvas.yview_moveto(1.0)
+        self.root.update()
+        self.list._start_momentum(5000.0)
+        self.assertIsNotNone(self.list._mom_job)
+        self.list._momentum_tick()
         self.assertIsNone(self.list._mom_job)
-        # Must be exactly at the bottom.
-        self.assertEqual(self.list._canvas.yview()[1], 1.0)
 
     def test_release_speed_when_holding_still(self):
-        # Press, move a bit, hold still for 1 s, release: speed should be 0
-        # because Tk sends no motion events while still.
+        # Press, move once, then hold still with NO further motion events and
+        # release. Tk sends nothing while still, so the recent-window has only
+        # the release sample and speed must be 0. The old whole-drag fallback
+        # would instead report the full-drag average (~196 px/s) and fail here.
         r = GestureRecognizer(lambda: 800)
         events = []
         events.extend(r.press(0, 0, 0.0))
-        events.extend(r.move(100, 0, 0.01))
-        events.extend(r.move(100, 0, 0.5))   # hold still 1 s
-        events.extend(r.release(100, 0, 0.51))
+        events.extend(r.move(100, 0, 0.01))     # one motion, then stillness
+        events.extend(r.release(100, 0, 0.51))  # no motion for 0.5 s
         final = events[-1]
         self.assertEqual(final[0], "drag_end")
-        self.assertAlmostEqual(final[1], 0.0)   # vx ≈ 0
-        self.assertAlmostEqual(final[2], 0.0)   # vy ≈ 0
+        self.assertAlmostEqual(final[1], 0.0)   # vx == 0
+        self.assertAlmostEqual(final[2], 0.0)   # vy == 0
 
 
 @unittest.skipUnless(TK_AVAILABLE, "no display available")
