@@ -22,6 +22,7 @@ from ui.widget import (
     AlbumArtLabel,
     VolumeSlider,
     StatusLabel,
+    ScrollList,
 )
 
 
@@ -118,8 +119,21 @@ class Dashboard(tk.Tk):
 
         # Statistics (Slice 2.2)
         self._showing_stats = False
+        self._showing_discover = False
         self._stats: Optional[PlayStats] = None
+        self._discover: Optional[Any] = None  # Recommendation engine plugin
         self._stats_reset_pending = False
+
+        # Resolve the recommendation engine plugin (Slice 3.2 Discover screen).
+        # It exposes the "recommendations" capability; without it the Discover
+        # button stays hidden and the screen never opens.
+        if plugin_manager is not None:
+            try:
+                candidates = plugin_manager.get_plugins_with_capability("recommendations")
+                if candidates:
+                    self._discover = candidates[0]
+            except Exception as e:
+                logger.warning("Could not resolve recommendation plugin: %s", e)
         # Track last elapsed time for repeat-one detection
         self._last_elapsed: Optional[float] = None
         # Track last-seen duration for completed-vs-stopped classification
@@ -281,6 +295,17 @@ class Dashboard(tk.Tk):
         else:
             self.stats_button.pack_forget()
 
+        self.discover_button = TouchButton(
+            self.controls_frame,
+            text="🔍",
+            command=self._toggle_discover,
+        )
+        # Only show discover button when recommendation engine is available
+        if self._discover is not None:
+            self.discover_button.pack(side=tk.LEFT, padx=SPACING["sm"], pady=SPACING["sm"])
+        else:
+            self.discover_button.pack_forget()
+
         # Row 5: Status Label
         self.status_label = StatusLabel(self, text="Connecting…")
         self.status_label.grid(row=5, column=0, pady=SPACING["md"])
@@ -288,6 +313,9 @@ class Dashboard(tk.Tk):
         # Row 6: Statistics frame (hidden by default)
         self._stats_frame = None
         self._stats_content = None
+        # Row 6: Discover frame (hidden by default)
+        self._discover_frame = None
+        self._discover_content = None
 
     # --- Event Handlers ---
 
@@ -416,11 +444,15 @@ class Dashboard(tk.Tk):
     # --- Statistics Screen (Slice 2.2) ---
 
     def _update_stats_button_visibility(self) -> None:
-        """Show or hide stats button based on stats availability."""
+        """Show or hide stats and discover buttons based on availability."""
         if self._stats is not None and self._stats.enabled:
             self.stats_button.pack(side=tk.LEFT, padx=SPACING["sm"], pady=SPACING["sm"])
         else:
             self.stats_button.pack_forget()
+        if self._discover is not None:
+            self.discover_button.pack(side=tk.LEFT, padx=SPACING["sm"], pady=SPACING["sm"])
+        else:
+            self.discover_button.pack_forget()
 
     def _toggle_stats(self) -> None:
         """Toggle between now-playing view and statistics screen."""
@@ -433,8 +465,23 @@ class Dashboard(tk.Tk):
         else:
             self._show_now_playing_view()
 
-    def _show_stats_view(self) -> None:
-        """Show stats view, hide now-playing widgets."""
+    def _toggle_discover(self) -> None:
+        """Toggle between now-playing view and discover screen."""
+        # Don't open Discover when recommendation engine is unavailable
+        if self._discover is None:
+            return
+        self._showing_discover = not self._showing_discover
+        if self._showing_discover:
+            self._show_discover_view()
+        else:
+            self._show_now_playing_view()
+
+    def _hide_all_screens_except(self, target: str) -> None:
+        """Hide now-playing widgets, stats frame, and discover frame.
+
+        Args:
+            target: "stats", "discover", or "now_playing" — the one to keep showing.
+        """
         # Hide now-playing widgets
         self.album_art.grid_remove()
         self.info_frame.grid_remove()
@@ -442,7 +489,20 @@ class Dashboard(tk.Tk):
         self.time_volume_frame.grid_remove()
         self.controls_frame.grid_remove()
         self.status_label.grid_remove()
-        self.stats_button.set_text("← Back")
+        self.stats_button.set_text("📊")
+        self.discover_button.set_text("🔍")
+        # Hide stats frame
+        if self._stats_frame is not None:
+            self._stats_frame.grid_remove()
+        # Hide discover frame
+        if self._discover_frame is not None:
+            self._discover_frame.grid_remove()
+
+    def _show_stats_view(self) -> None:
+        """Show stats view, hide now-playing widgets."""
+        self._hide_all_screens_except("stats")
+        self._showing_stats = True
+        self._showing_discover = False
 
         # Create stats frame if needed
         if self._stats_frame is None:
@@ -453,7 +513,11 @@ class Dashboard(tk.Tk):
         self._refresh_stats_content()
 
     def _show_now_playing_view(self) -> None:
-        """Show now-playing widgets, hide stats."""
+        """Show now-playing widgets, hide stats and discover."""
+        self._showing_stats = False
+        self._showing_discover = False
+
+        # Show now-playing widgets
         self.album_art.grid()
         self.info_frame.grid()
         self.progress_bar.grid()
@@ -461,10 +525,7 @@ class Dashboard(tk.Tk):
         self.controls_frame.grid()
         self.status_label.grid()
         self.stats_button.set_text("📊")
-
-        # Hide stats frame
-        if self._stats_frame is not None:
-            self._stats_frame.grid_remove()
+        self.discover_button.set_text("🔍")
 
     def _create_stats_frame(self) -> None:
         """Create the stats frame with all stats content."""
@@ -710,6 +771,207 @@ class Dashboard(tk.Tk):
             width=120,
             command=_export_csv,
         ).pack(side=tk.TOP, pady=SPACING["sm"])
+
+    # --- Discover Screen (Slice 3.2) ---
+
+    def _show_discover_view(self) -> None:
+        """Show discover view, hide now-playing widgets."""
+        self._hide_all_screens_except("discover")
+        self._showing_discover = True
+        self._showing_stats = False
+
+        # Create discover frame if needed
+        if self._discover_frame is None:
+            self._create_discover_frame()
+        else:
+            self._discover_frame.grid()
+
+        self.discover_button.set_text("← Back")
+
+        self._refresh_discover_content()
+
+    def _create_discover_frame(self) -> None:
+        """Create the discover frame with a single ScrollList for all sections."""
+        if self._discover is None:
+            return
+
+        self._discover_frame = tk.Frame(self, bg=COLORS["bg"])
+        self._discover_frame.grid(row=6, column=0, columnspan=1, pady=SPACING["lg"], padx=SPACING["md"], sticky="nsew")
+
+        # Title
+        tk.Label(
+            self._discover_frame,
+            text="🔍 Discover",
+            font=FONTS["title"],
+            fg=COLORS["fg"],
+            bg=COLORS["bg"],
+        ).pack(pady=SPACING["sm"])
+
+        # Single ScrollList holding all sections as rows
+        self._discover_list = ScrollList(self._discover_frame)
+        self._discover_list.pack(fill=tk.BOTH, expand=True, padx=SPACING["md"], pady=SPACING["sm"])
+
+        # Back button
+        TouchButton(
+            self._discover_frame,
+            text="← Back",
+            width=120,
+            command=self._toggle_discover,
+        ).pack(side=tk.BOTTOM, pady=SPACING["sm"])
+
+    def _refresh_discover_content(self) -> None:
+        """Refresh discover content with latest data from recommendation engine.
+
+        Builds a flat list of items (headers + actions) across all four sections,
+        rendered as a single ScrollList to avoid nested scrolling issues.
+        """
+        if self._discover is None or not hasattr(self, "_discover_list"):
+            return
+
+        items = []
+
+        # Section 1: Play Similar
+        if self._discover is not None and self._current_song is not None:
+            artist = self._current_song.get("artist", "").strip()
+            if artist:
+                similar = self._discover.get_similar_artists(artist, limit=10)
+                if similar:
+                    items.append({"type": "header", "text": f"Play Similar to {artist}"})
+                    for s in similar:
+                        items.append({
+                            "type": "action",
+                            "text": f"{s['artist']} ({s['score']} plays)",
+                            "artist": s['artist'],
+                            "cmd": lambda a=s['artist']: self._on_play_similar_artist(a),
+                        })
+
+        # Section 2: Genre Radio
+        if self._discover is not None and self._discover._conn:
+            with self._discover._rebuild_lock:
+                cur = self._discover._conn.cursor()
+                cur.execute("SELECT DISTINCT genre FROM album_songs WHERE genre IS NOT NULL AND genre != ''")
+                genres_raw = [row[0] for row in cur.fetchall()]
+            if genres_raw:
+                genres_set = set()
+                for g in genres_raw:
+                    for part in g.split(","):
+                        part = part.strip()
+                        if part:
+                            genres_set.add(part)
+                genres = sorted(genres_set)
+                if genres:
+                    items.append({"type": "header", "text": "Genre Radio"})
+                    for g in genres:
+                        items.append({
+                            "type": "action",
+                            "text": f"🎵 {g} Radio",
+                            "genre": g,
+                            "cmd": lambda g=g: self._on_genre_radio(g),
+                        })
+
+        # Section 3: Revisit
+        if self._discover is not None:
+            candidates = self._discover.get_revisit_candidates(days=30)
+            if candidates:
+                items.append({"type": "header", "text": "Revisit (30+ days)"})
+                for path in candidates:
+                    import os
+                    name = os.path.basename(path)
+                    items.append({
+                        "type": "action",
+                        "text": name,
+                        "path": path,
+                        "cmd": lambda p=path: self._on_play_track(p),
+                    })
+
+        # Section 4: New to You
+        if self._discover is not None:
+            new_artists = self._discover.get_new_to_you()
+            if new_artists:
+                items.append({"type": "header", "text": "New to You"})
+                for a in sorted(new_artists):
+                    items.append({
+                        "type": "action",
+                        "text": f"🎵 {a}",
+                        "artist": a,
+                        "cmd": lambda a=a: self._on_play_artist(a),
+                    })
+
+        # Render all items as a single ScrollList column
+        self._discover_list.set_items(items, self._render_discover_row)
+
+    def _render_discover_row(self, parent, item: Dict[str, Any]) -> tk.Widget:
+        """Render a single row in the Discover ScrollList.
+
+        Supports item types: "header" (label) and "action" (TouchButton).
+        """
+        from ui.widget import TouchButton
+        if item["type"] == "header":
+            return tk.Label(
+                parent,
+                text=item["text"],
+                font=FONTS["artist"],
+                fg=COLORS["accent"],
+                bg=COLORS["bg"],
+                anchor="w",
+            )
+        elif item["type"] == "action":
+            return TouchButton(
+                parent,
+                text=item["text"],
+                command=item["cmd"],
+                width=400,
+            )
+        return tk.Frame(parent)
+
+    # --- Callback handlers for Discover actions ---
+
+    def _on_play_similar_artist(self, artist: str) -> None:
+        """Play tracks by a similar artist (add to queue)."""
+        if self._discover is None:
+            return
+        tracks = self._discover.get_genre_radio(artist)  # reuse genre radio logic, but this needs tracks by artist
+        # For now, use a simple approach: find tracks by this artist in album_songs
+        if self._discover._conn:
+            with self._discover._rebuild_lock:
+                cur = self._discover._conn.cursor()
+                cur.execute("SELECT path FROM album_songs WHERE artist = ? LIMIT 20", (artist,))
+                tracks = [row[0] for row in cur.fetchall()]
+        if tracks:
+            self.music_player.clear_playlist()
+            for path in tracks:
+                self.music_player.add_to_playlist(path)
+            self.music_player.play()
+
+    def _on_genre_radio(self, genre: str) -> None:
+        """Play genre radio (shuffle tracks of that genre)."""
+        if self._discover is None:
+            return
+        tracks = self._discover.get_genre_radio(genre)
+        if tracks:
+            import random
+            random.shuffle(tracks)
+            self.music_player.clear_playlist()
+            for path in tracks[:50]:  # Limit to 50 tracks
+                self.music_player.add_to_playlist(path)
+            self.music_player.play()
+
+    def _on_play_track(self, path: str) -> None:
+        """Play a specific track."""
+        self.music_player.clear_playlist()
+        self.music_player.add_to_playlist(path)
+        self.music_player.play()
+
+    def _on_play_artist(self, artist: str) -> None:
+        """Play first track by an artist."""
+        if self._discover is None or not self._discover._conn:
+            return
+        with self._discover._rebuild_lock:
+            cur = self._discover._conn.cursor()
+            cur.execute("SELECT path FROM album_songs WHERE artist = ? LIMIT 1", (artist,))
+            row = cur.fetchone()
+            if row:
+                self._on_play_track(row[0])
 
     # --- Polling Loop ---
 
