@@ -280,23 +280,43 @@ class ScrollListMomentumUnitTests(unittest.TestCase):
         self.assertEqual(self.list._mom_speed, 0.0)
 
     def test_new_press_cancels_momentum(self):
+        # Start momentum, then simulate a real press on a row via the adapter.
         self.list._start_momentum(5000.0)
         self.assertIsNotNone(self.list._mom_job)
-        self.list._stop_momentum()
+        row = self.list._inner.winfo_children()[5]
+        row.event_generate("<ButtonPress-1>", x=100, y=10)
+        self.root.update()
+        # Momentum must have stopped.
         self.assertIsNone(self.list._mom_job)
         self.assertEqual(self.list._mom_speed, 0.0)
 
     def test_momentum_stops_at_list_end(self):
-        # Scroll to near the bottom, then momentum downward stops.
+        # Momentum scrolling downward must clamp at the list end instead of
+        # running forever below it.
         self.list._canvas.yview_moveto(0.99)
         self.root.update()
         self.list._start_momentum(5000.0)
-        for _ in range(50):
+        for _ in range(200):
             self.list._momentum_tick()
             if self.list._mom_job is None:
                 break
-        # Either it stopped at the end or ran out of speed — but no crash.
         self.assertIsNone(self.list._mom_job)
+        # Must be exactly at the bottom.
+        self.assertEqual(self.list._canvas.yview()[1], 1.0)
+
+    def test_release_speed_when_holding_still(self):
+        # Press, move a bit, hold still for 1 s, release: speed should be 0
+        # because Tk sends no motion events while still.
+        r = GestureRecognizer(lambda: 800)
+        events = []
+        events.extend(r.press(0, 0, 0.0))
+        events.extend(r.move(100, 0, 0.01))
+        events.extend(r.move(100, 0, 0.5))   # hold still 1 s
+        events.extend(r.release(100, 0, 0.51))
+        final = events[-1]
+        self.assertEqual(final[0], "drag_end")
+        self.assertAlmostEqual(final[1], 0.0)   # vx ≈ 0
+        self.assertAlmostEqual(final[2], 0.0)   # vy ≈ 0
 
 
 @unittest.skipUnless(TK_AVAILABLE, "no display available")
@@ -333,17 +353,18 @@ class ScrollListTkAdapterTests(unittest.TestCase):
 
     def test_drag_on_row_scrolls_and_does_not_fire_button(self):
         row = self._row_at(20)
-        # Generate a press, several motions, and a release on the row.
-        row.event_generate("<ButtonPress-1>", x=100, y=10)
+        # Drag the finger UP (negative dy) to reveal items below and scroll
+        # down from the top of the list.
+        row.event_generate("<ButtonPress-1>", x=100, y=200)
         self.root.update()
-        for dy in (20, 40, 60, 80):
-            row.event_generate("<B1-Motion>", x=100, y=10 + dy)
+        for dy in (-20, -40, -60, -80):
+            row.event_generate("<B1-Motion>", x=100, y=200 + dy)
             self.root.update()
-        row.event_generate("<ButtonRelease-1>", x=100, y=90)
+        row.event_generate("<ButtonRelease-1>", x=100, y=120)
         self.root.update()
         # The button command must NOT have fired.
         self.assertEqual(self.fired, [])
-        # The list should have scrolled (yview moved from top).
+        # The list should have scrolled down (yview moved from top).
         self.assertGreater(self.list._canvas.yview()[0], 0.0)
 
     def test_tap_on_row_calls_on_select(self):

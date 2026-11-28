@@ -428,7 +428,7 @@ class ScrollList(tk.Frame):
             self._canvas,
             self._recognizer,
             self._on_gesture,
-            exclude=(self._canvas,),
+            exclude=(),
         )
 
         # Mouse wheel (Windows/macOS X11)
@@ -456,12 +456,7 @@ class ScrollList(tk.Frame):
             # Bind gestures on each new row so drags starting on a row
             # are captured (X11 implicit grab sends events only to the
             # widget that was pressed).
-            bind_gestures(
-                row,
-                self._recognizer,
-                self._on_gesture,
-                exclude=(self._canvas,),
-            )
+            bind_gestures(row, self._recognizer, self._on_gesture)
         self._update_scrollregion()
         self.scroll_to_top()
 
@@ -488,14 +483,16 @@ class ScrollList(tk.Frame):
 
     # --- Gesture handling (via bind_gestures / recognizer) ---
     def _on_gesture(self, name, *args, source=None):
-        if name == "drag_move":
+        if name == "press":
+            # Any press stops in-progress momentum.
+            self._stop_momentum()
+        elif name == "drag_move":
             dx, dy = args
-            # dy > 0 → finger moved down → reveal items below → scroll DOWN (positive units)
-            self._canvas.yview_scroll(dy, "units")
+            self._canvas.yview_scroll(-dy, "units")
         elif name == "drag_end":
             vx, vy = args
-            # vy > 0 (finger moved down) → reveal items below → scroll DOWN (positive units)
-            self._start_momentum(vy)
+            # Negative vy = finger moved up → content moves UP (scroll up).
+            self._start_momentum(-vy)
         elif name == "tap":
             self._handle_tap(source)
         elif name == "swipe":

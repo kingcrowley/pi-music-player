@@ -72,27 +72,23 @@ class GestureRecognizer:
     def _release_speed_px_s(self) -> Tuple[float, float]:
         """Return (vx, vy) based on the last ~80 ms of samples.
 
-        If there aren't enough samples in that window, fall back to the
-        whole-drag average.
+        Tk sends no motion events while the finger holds still, so if fewer
+        than two samples fall in that window the finger was stationary just
+        before lifting. Return 0 rather than a misleading whole-drag average.
         """
         if not self._samples:
             return (0.0, 0.0)
         now = self._samples[-1][2]
         window_start = now - 0.080  # 80 ms window
         recent = [s for s in self._samples if s[2] >= window_start]
-        if len(recent) >= 2:
-            x0, y0, t0 = recent[0]
-            x1, y1, t1 = recent[-1]
-            duration = t1 - t0
-            if duration > 0:
-                return ((x1 - x0) / duration, (y1 - y0) / duration)
-        # Fallback: whole-drag average.
-        x0, y0, t0 = self._samples[0]
-        x1, y1, t1 = self._samples[-1]
+        if len(recent) < 2:
+            return (0.0, 0.0)
+        x0, y0, t0 = recent[0]
+        x1, y1, t1 = recent[-1]
         duration = t1 - t0
-        if duration > 0:
-            return ((x1 - x0) / duration, (y1 - y0) / duration)
-        return (0.0, 0.0)
+        if duration <= 0:
+            return (0.0, 0.0)
+        return ((x1 - x0) / duration, (y1 - y0) / duration)
 
     # ------------------------------------------------------------------
     # public API
@@ -256,6 +252,8 @@ def bind_gestures(
       it on drag or release.
     - On a ``drag_move`` or ``long_press`` event, clears the pressed visual
       state of the widget under the press so button commands do not fire.
+    - Emits a ``"press"`` event (with ``source=``) at the start of every press,
+      so consumers can cancel in-progress momentum immediately.
     """
     state = {"pressed": None, "timer": None}
 
@@ -292,6 +290,7 @@ def bind_gestures(
             except Exception:
                 state["timer"] = None
         _dispatch(recognizer.press(event.x_root, event.y_root, time.monotonic()))
+        on_event("press", source=state["pressed"])
 
     def on_move(event) -> None:
         events = recognizer.move(event.x_root, event.y_root, time.monotonic())
