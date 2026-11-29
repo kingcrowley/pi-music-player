@@ -75,8 +75,10 @@ def _resolve_song_path(song_file: str, music_dir: str) -> str:
 logger = logging.getLogger(__name__)
 
 # Discover screen limits (Slice 3.2).
-# The plan: show the first DISCOVER_ROW_LIMIT rows plus a "More" row for large
-# libraries; a single tap queues at most DISCOVER_QUEUE_LIMIT tracks.
+# The plan: show up to DISCOVER_SECTION_LIMIT rows per section (default 50),
+# cap total actions at DISCOVER_ROW_LIMIT (default 200 = 4 × 50), and show a
+# trailing "More" row when any section is truncated.
+DISCOVER_SECTION_LIMIT = 50
 DISCOVER_ROW_LIMIT = 200
 DISCOVER_QUEUE_LIMIT = 50
 
@@ -129,6 +131,9 @@ class Dashboard(tk.Tk):
         self._stats: Optional[PlayStats] = None
         self._discover: Optional[Any] = None  # Recommendation engine plugin
         self._stats_reset_pending = False
+        # Serializes Discover queue-appended batches so two quick taps do not
+        # interleave their tracks in the MPD queue.
+        self._queue_lock = threading.Lock()
 
         # Resolve the recommendation engine plugin (Slice 3.2 Discover screen).
         # It exposes the "recommendations" capability; without it the Discover
@@ -836,84 +841,98 @@ class Dashboard(tk.Tk):
 
         Builds a flat list of items (headers + actions) across all four sections,
         rendered as a single ScrollList to avoid nested scrolling issues.
-        Caps the total at DISCOVER_ROW_LIMIT rows plus a trailing "More" row so
-        large libraries don't rebuild thousands of widgets each time.
+
+        Each section is capped at DISCOVER_SECTION_LIMIT (50) action rows, so
+        the total across four sections never exceeds DISCOVER_ROW_LIMIT (200).
+        If any section is truncated, a trailing "… More" action row is appended.
         """
         if self._discover is None or not hasattr(self, "_discover_list"):
             return
 
         items: List[Dict[str, Any]] = []
+        truncated = False
+
+        def _cap_section(actions: List[Dict[str, Any]]) -> None:
+            """Append section actions (capped) and set truncated if any dropped."""
+            nonlocal truncated
+            if len(actions) > DISCOVER_SECTION_LIMIT:
+                truncated = True
+                actions = actions[:DISCOVER_SECTION_LIMIT]
+            for a in actions:
+                if len(items) >= DISCOVER_ROW_LIMIT:
+                    truncated = True
+                    break
+                items.append(a)
 
         # Section 1: Play Similar (similar artists to current track's artist)
         if self._current_song is not None:
             artist = self._current_song.get("artist", "").strip()
-            if artist and len(items) < DISCOVER_ROW_LIMIT:
+            if artist:
                 similar = self._discover.get_similar_artists(artist, limit=10)
                 if similar:
                     items.append({"type": "header", "text": f"Play Similar to {artist}"})
-                    for s in similar:
-                        if len(items) >= DISCOVER_ROW_LIMIT:
-                            break
-                        items.append({
+                    _cap_section([
+                        {
                             "type": "action",
                             "kind": "similar_artist",
                             "label": f"🎵 {s['artist']} ({s['score']} plays)",
                             "artist": s['artist'],
-                        })
+                        }
+                        for s in similar
+                    ])
 
         # Section 2: Genre Radio (distinct genres from library)
         if len(items) < DISCOVER_ROW_LIMIT:
             genres = self._discover.get_genres()
             if genres:
                 items.append({"type": "header", "text": "Genre Radio"})
-                for g in genres:
-                    if len(items) >= DISCOVER_ROW_LIMIT:
-                        break
-                    items.append({
+                _cap_section([
+                    {
                         "type": "action",
                         "kind": "genre_radio",
                         "label": f"📻 {g} Radio",
                         "genre": g,
-                    })
+                    }
+                    for g in genres
+                ])
 
         # Section 3: Revisit (albums not played in 30+ days)
         if len(items) < DISCOVER_ROW_LIMIT:
             candidates = self._discover.get_revisit_candidates(days=30)
             if candidates:
                 items.append({"type": "header", "text": "Revisit (30+ days)"})
-                for path in candidates:
-                    if len(items) >= DISCOVER_ROW_LIMIT:
-                        break
-                    import os
-                    items.append({
+                _cap_section([
+                    {
                         "type": "action",
                         "kind": "track",
                         "label": os.path.basename(path),
                         "path": path,
-                    })
+                    }
+                    for path in candidates
+                ])
 
         # Section 4: New to You (library artists never played)
         if len(items) < DISCOVER_ROW_LIMIT:
             new_artists = self._discover.get_new_to_you()
             if new_artists:
                 items.append({"type": "header", "text": "New to You"})
-                for a in sorted(new_artists):
-                    if len(items) >= DISCOVER_ROW_LIMIT:
-                        break
-                    items.append({
+                _cap_section([
+                    {
                         "type": "action",
                         "kind": "artist",
                         "label": f"👤 {a}",
                         "artist": a,
-                    })
+                    }
+                    for a in sorted(new_artists)
+                ])
 
-        # Cap rows: show first DISCOVER_ROW_LIMIT plus a "More" row when truncated.
-        truncated = False
-        if len(items) > DISCOVER_ROW_LIMIT:
-            items = items[:DISCOVER_ROW_LIMIT]
-            truncated = True
+        # Add a trailing "More" action row when any section was truncated.
         if truncated:
-            items.append({"type": "action", "kind": "more", "label": "… More"})
+            items.append({
+                "type": "action",
+                "kind": "more",
+                "label": "… More",
+            })
 
         self._discover_list.set_items(items, self._render_discover_row)
 
@@ -981,14 +1000,20 @@ class Dashboard(tk.Tk):
         thread.start()
 
     def _append_paths_to_queue(self, paths: List[str]) -> None:
-        """Append paths to the MPD queue on a background thread (no clear, no play)."""
+        """Append paths to the MPD queue on a background thread (no clear, no play).
+
+        Uses a lock so two quick taps (two background threads) append their
+        batches sequentially rather than interleaving their tracks together
+        in the queue.
+        """
         if self.music_player is None:
             return
-        for path in paths:
-            try:
-                self.music_player.add_to_playlist(path)
-            except Exception as e:
-                logger.warning("Failed to add to queue: %s", path)
+        with self._queue_lock:
+            for path in paths:
+                try:
+                    self.music_player.add_to_playlist(path)
+                except Exception as e:
+                    logger.warning("Failed to add to queue: %s", path)
 
     # --- Polling Loop ---
 
