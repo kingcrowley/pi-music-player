@@ -44,8 +44,8 @@ Complete guide to the touchscreen dashboard interface.
 | **Previous (tap)** | Previous track |
 | **Stop (tap)** | Stop playback |
 | **Volume (drag)** | Adjust volume (0-100%) |
-| **Swipe left** | Next screen (Stats / Discover / Settings) |
-| **Swipe right** | Previous screen |
+| **Swipe left** | Deferred to dashboard migration PR |
+| **Swipe right** | Deferred to dashboard migration PR |
 
 ---
 
@@ -70,7 +70,7 @@ Complete guide to the touchscreen dashboard interface.
 
 ## Secondary Screens
 
-Swipe left/right to navigate between screens:
+Screens are opened from Now Playing via the control row buttons:
 
 ### 1. Now Playing (Default)
 Main playback controls
@@ -83,19 +83,16 @@ Main playback controls
 - **Listening Time** (heatmap by hour/day)
 - **Recent History** (last 20 plays)
 - **Export CSV** button
+- **← Back** returns to Now Playing
 
-### 3. Discover
-- **Play Similar** (co-occurrence recommendations)
+### 3. Discover (Slice 3.2)
+- **Play Similar** (co-occurrence recommendations to the current artist)
 - **Genre Radio** (shuffle by genre)
 - **Revisit** (albums not played in 30+ days)
-- **New to You** (artists in library, never played)
+- **New to You** (library artists never played)
+- **← Back** returns to Now Playing
 
-### 4. Settings
-- **Audio Output** (ALSA/PipeWire/Pulse selection)
-- **Display** (brightness, timeout)
-- **Network** (NAS mount status)
-- **Cache** (size, clear)
-- **About** (version, license)
+Settings screen is deferred to a later slice.
 
 ---
 
@@ -125,7 +122,6 @@ Main playback controls
 | `Down` | Volume -5% |
 | `s` | Stop |
 | `q` | Quit |
-| `1-4` | Switch screen (1=Now Playing, 2=Stats, 3=Discover, 4=Settings) |
 | `f` | Toggle fullscreen |
 
 ---

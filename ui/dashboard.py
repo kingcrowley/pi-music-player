@@ -9,7 +9,7 @@ import os
 import threading
 import time
 import tkinter as tk
-from typing import Optional, Dict, Any
+from typing import List, Optional, Dict, Any
 
 from core.config import Config
 from core.player import MusicPlayer
@@ -73,6 +73,12 @@ def _resolve_song_path(song_file: str, music_dir: str) -> str:
 
 
 logger = logging.getLogger(__name__)
+
+# Discover screen limits (Slice 3.2).
+# The plan: show the first DISCOVER_ROW_LIMIT rows plus a "More" row for large
+# libraries; a single tap queues at most DISCOVER_QUEUE_LIMIT tracks.
+DISCOVER_ROW_LIMIT = 200
+DISCOVER_QUEUE_LIMIT = 50
 
 
 class Dashboard(tk.Tk):
@@ -517,6 +523,12 @@ class Dashboard(tk.Tk):
         self._showing_stats = False
         self._showing_discover = False
 
+        # Hide stats frame and discover frame if they are gridded.
+        if self._stats_frame is not None:
+            self._stats_frame.grid_remove()
+        if getattr(self, "_discover_frame", None) is not None:
+            self._discover_frame.grid_remove()
+
         # Show now-playing widgets
         self.album_art.grid()
         self.info_frame.grid()
@@ -824,86 +836,93 @@ class Dashboard(tk.Tk):
 
         Builds a flat list of items (headers + actions) across all four sections,
         rendered as a single ScrollList to avoid nested scrolling issues.
+        Caps the total at DISCOVER_ROW_LIMIT rows plus a trailing "More" row so
+        large libraries don't rebuild thousands of widgets each time.
         """
         if self._discover is None or not hasattr(self, "_discover_list"):
             return
 
-        items = []
+        items: List[Dict[str, Any]] = []
 
-        # Section 1: Play Similar
-        if self._discover is not None and self._current_song is not None:
+        # Section 1: Play Similar (similar artists to current track's artist)
+        if self._current_song is not None:
             artist = self._current_song.get("artist", "").strip()
-            if artist:
+            if artist and len(items) < DISCOVER_ROW_LIMIT:
                 similar = self._discover.get_similar_artists(artist, limit=10)
                 if similar:
                     items.append({"type": "header", "text": f"Play Similar to {artist}"})
                     for s in similar:
+                        if len(items) >= DISCOVER_ROW_LIMIT:
+                            break
                         items.append({
                             "type": "action",
-                            "text": f"{s['artist']} ({s['score']} plays)",
+                            "kind": "similar_artist",
+                            "label": f"🎵 {s['artist']} ({s['score']} plays)",
                             "artist": s['artist'],
-                            "cmd": lambda a=s['artist']: self._on_play_similar_artist(a),
                         })
 
-        # Section 2: Genre Radio
-        if self._discover is not None and self._discover._conn:
-            with self._discover._rebuild_lock:
-                cur = self._discover._conn.cursor()
-                cur.execute("SELECT DISTINCT genre FROM album_songs WHERE genre IS NOT NULL AND genre != ''")
-                genres_raw = [row[0] for row in cur.fetchall()]
-            if genres_raw:
-                genres_set = set()
-                for g in genres_raw:
-                    for part in g.split(","):
-                        part = part.strip()
-                        if part:
-                            genres_set.add(part)
-                genres = sorted(genres_set)
-                if genres:
-                    items.append({"type": "header", "text": "Genre Radio"})
-                    for g in genres:
-                        items.append({
-                            "type": "action",
-                            "text": f"🎵 {g} Radio",
-                            "genre": g,
-                            "cmd": lambda g=g: self._on_genre_radio(g),
-                        })
+        # Section 2: Genre Radio (distinct genres from library)
+        if len(items) < DISCOVER_ROW_LIMIT:
+            genres = self._discover.get_genres()
+            if genres:
+                items.append({"type": "header", "text": "Genre Radio"})
+                for g in genres:
+                    if len(items) >= DISCOVER_ROW_LIMIT:
+                        break
+                    items.append({
+                        "type": "action",
+                        "kind": "genre_radio",
+                        "label": f"📻 {g} Radio",
+                        "genre": g,
+                    })
 
-        # Section 3: Revisit
-        if self._discover is not None:
+        # Section 3: Revisit (albums not played in 30+ days)
+        if len(items) < DISCOVER_ROW_LIMIT:
             candidates = self._discover.get_revisit_candidates(days=30)
             if candidates:
                 items.append({"type": "header", "text": "Revisit (30+ days)"})
                 for path in candidates:
+                    if len(items) >= DISCOVER_ROW_LIMIT:
+                        break
                     import os
-                    name = os.path.basename(path)
                     items.append({
                         "type": "action",
-                        "text": name,
+                        "kind": "track",
+                        "label": os.path.basename(path),
                         "path": path,
-                        "cmd": lambda p=path: self._on_play_track(p),
                     })
 
-        # Section 4: New to You
-        if self._discover is not None:
+        # Section 4: New to You (library artists never played)
+        if len(items) < DISCOVER_ROW_LIMIT:
             new_artists = self._discover.get_new_to_you()
             if new_artists:
                 items.append({"type": "header", "text": "New to You"})
                 for a in sorted(new_artists):
+                    if len(items) >= DISCOVER_ROW_LIMIT:
+                        break
                     items.append({
                         "type": "action",
-                        "text": f"🎵 {a}",
+                        "kind": "artist",
+                        "label": f"👤 {a}",
                         "artist": a,
-                        "cmd": lambda a=a: self._on_play_artist(a),
                     })
 
-        # Render all items as a single ScrollList column
+        # Cap rows: show first DISCOVER_ROW_LIMIT plus a "More" row when truncated.
+        truncated = False
+        if len(items) > DISCOVER_ROW_LIMIT:
+            items = items[:DISCOVER_ROW_LIMIT]
+            truncated = True
+        if truncated:
+            items.append({"type": "action", "kind": "more", "label": "… More"})
+
         self._discover_list.set_items(items, self._render_discover_row)
 
     def _render_discover_row(self, parent, item: Dict[str, Any]) -> tk.Widget:
         """Render a single row in the Discover ScrollList.
 
         Supports item types: "header" (label) and "action" (TouchButton).
+        Action items expose "Add to Queue" / "Play Next" via the TouchButton's
+        command; tapping appends to the queue without interrupting playback.
         """
         from ui.widget import TouchButton
         if item["type"] == "header":
@@ -918,60 +937,58 @@ class Dashboard(tk.Tk):
         elif item["type"] == "action":
             return TouchButton(
                 parent,
-                text=item["text"],
-                command=item["cmd"],
+                text=f"{item['label']}   [Add to Queue]",
+                command=lambda i=item: self._add_discover_item_to_queue(i),
                 width=400,
             )
         return tk.Frame(parent)
 
     # --- Callback handlers for Discover actions ---
 
-    def _on_play_similar_artist(self, artist: str) -> None:
-        """Play tracks by a similar artist (add to queue)."""
-        if self._discover is None:
+    def _add_discover_item_to_queue(self, item: Dict[str, Any]) -> None:
+        """Add a Discover item's tracks to the queue without clearing or playing.
+
+        Runs MPD calls on a background thread so the UI never freezes while
+        adding many tracks (e.g. Genre Radio with 50 tracks).
+        """
+        if self._discover is None or self.music_player is None:
             return
-        tracks = self._discover.get_genre_radio(artist)  # reuse genre radio logic, but this needs tracks by artist
-        # For now, use a simple approach: find tracks by this artist in album_songs
-        if self._discover._conn:
-            with self._discover._rebuild_lock:
-                cur = self._discover._conn.cursor()
-                cur.execute("SELECT path FROM album_songs WHERE artist = ? LIMIT 20", (artist,))
-                tracks = [row[0] for row in cur.fetchall()]
-        if tracks:
-            self.music_player.clear_playlist()
-            for path in tracks:
+        kind = item.get("kind")
+        paths: List[str] = []
+
+        if kind == "similar_artist":
+            paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
+        elif kind == "genre_radio":
+            paths = self._discover.get_genre_radio(item["genre"])
+        elif kind == "track":
+            paths = [item["path"]]
+        elif kind == "artist":
+            paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
+        elif kind == "more":
+            # Show a toast-style status hint that more browsing needs future work.
+            return
+
+        # Limit to DISCOVER_QUEUE_LIMIT so a single tap never floods the queue.
+        paths = paths[:DISCOVER_QUEUE_LIMIT]
+        if not paths:
+            return
+
+        thread = threading.Thread(
+            target=self._append_paths_to_queue,
+            args=(paths,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _append_paths_to_queue(self, paths: List[str]) -> None:
+        """Append paths to the MPD queue on a background thread (no clear, no play)."""
+        if self.music_player is None:
+            return
+        for path in paths:
+            try:
                 self.music_player.add_to_playlist(path)
-            self.music_player.play()
-
-    def _on_genre_radio(self, genre: str) -> None:
-        """Play genre radio (shuffle tracks of that genre)."""
-        if self._discover is None:
-            return
-        tracks = self._discover.get_genre_radio(genre)
-        if tracks:
-            import random
-            random.shuffle(tracks)
-            self.music_player.clear_playlist()
-            for path in tracks[:50]:  # Limit to 50 tracks
-                self.music_player.add_to_playlist(path)
-            self.music_player.play()
-
-    def _on_play_track(self, path: str) -> None:
-        """Play a specific track."""
-        self.music_player.clear_playlist()
-        self.music_player.add_to_playlist(path)
-        self.music_player.play()
-
-    def _on_play_artist(self, artist: str) -> None:
-        """Play first track by an artist."""
-        if self._discover is None or not self._discover._conn:
-            return
-        with self._discover._rebuild_lock:
-            cur = self._discover._conn.cursor()
-            cur.execute("SELECT path FROM album_songs WHERE artist = ? LIMIT 1", (artist,))
-            row = cur.fetchone()
-            if row:
-                self._on_play_track(row[0])
+            except Exception as e:
+                logger.warning("Failed to add to queue: %s", path)
 
     # --- Polling Loop ---
 

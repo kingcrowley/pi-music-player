@@ -64,19 +64,24 @@ The actual swipe threshold is `max(swipe_min_px, swipe_fraction × width)`.
 
 ---
 
-## Swipe Navigation (Slice 3.1a Touch Toolkit)
+## Screen Navigation (Slice 3.2)
 
-The gesture toolkit recognises left/right swipes, but **swipe navigation is not
-wired to the dashboard yet** — it arrives in a later PR (the dashboard
-migration). When wired, the plan is:
+The gesture toolkit recognises left/right swipes, and they are now wired for
+screen navigation on the Discover screen. Current navigation methods:
 
-- **Swipe left:** Now Playing → Stats → Discover (once Slice 3.2 adds Discover)
-- **Swipe right:** Stats → Now Playing
+| Method | Action |
+|--------|--------|
+| **🔍 Discover button** (Now Playing) | Opens Discover screen |
+| **← Back button** (Discover / Stats) | Returns to Now Playing |
+| **Swipe left** (Discover screen) | Returns to Now Playing |
+| **Swipe right** (Discover screen) | Returns to Now Playing |
 
-The **ProgressBar** will always be excluded from swipe recognition so that
-tapping and dragging along the progress bar seeks without navigating. Every
-gesture action still has an equivalent button, so gestures never remove existing
-controls.
+The **ProgressBar** is always excluded from swipe recognition so that tapping
+and dragging along the progress bar seeks without navigating. Every gesture
+action still has an equivalent button, so gestures never remove existing controls.
+
+Stats ↔ Discover navigation via swipe is deferred to the dashboard migration PR
+(the Now Playing screen still uses the button for Stats).
 
 ---
 

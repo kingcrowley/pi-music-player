@@ -678,6 +678,41 @@ class MusicPlayerPlugin(MusicPlayerPlugin):
             new_artists = library_artists - played_artists
             return list(new_artists)
 
+    def get_genres(self) -> List[str]:
+        """Return the distinct list of genres in the library (for Genre Radio).
+
+        Multi-value tags are split on commas so "Rock, Pop" contributes both
+        "Rock" and "Pop" as individual genres.
+        """
+        if not self._conn:
+            return []
+        with self._rebuild_lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT DISTINCT genre FROM album_songs WHERE genre IS NOT NULL AND genre != ''")
+            raw = [row[0] for row in cur.fetchall()]
+        genres = set()
+        for g in raw:
+            for part in g.split(","):
+                part = part.strip()
+                if part:
+                    genres.add(part)
+        return sorted(genres)
+
+    def get_tracks_by_artist(self, artist: str, limit: int = 20) -> List[str]:
+        """Return up to *limit* track paths from album_songs for an artist.
+
+        Used by the Discover screen's "Play Similar" / artist actions.
+        """
+        if not self._conn:
+            return []
+        with self._rebuild_lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT path FROM album_songs WHERE artist = ? AND artist IS NOT NULL AND artist != '' LIMIT ?",
+                (artist, limit),
+            )
+            return [row[0] for row in cur.fetchall()]
+
     def fill_album_songs(self) -> None:
         """Public wrapper to trigger library scan (if scan_library_on_startup)."""
         self._scan_library_if_empty()
