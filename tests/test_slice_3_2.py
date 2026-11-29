@@ -36,6 +36,11 @@ def _make_rec_plugin(db_path: str) -> RecEngine:
             "INSERT INTO album_songs VALUES (?,?,?,?)",
             (f"/m/g{i}.flac", f"Al{i%2}", f"Artist{i%3}", f"G{i}"),
         )
+    # A multi-value tag so get_genres splits "Rock, Pop" into both genres.
+    rec._conn.execute(
+        "INSERT INTO album_songs VALUES (?,?,?,?)",
+        ("/m/multi.flac", "AlM", "ArtistM", "Rock, Pop"),
+    )
     # One cooccurrence pair.
     rec._conn.execute("INSERT INTO cooccurrence VALUES (?,?,?)", ("Artist0", "Artist1", 5))
     rec._conn.commit()
@@ -85,9 +90,13 @@ def _make_dashboard(rec_plugin: RecEngine, tmpdir: str, player: MockMusicPlayer)
     cfg.set("stats.db_path", os.path.join(tmpdir, "test_stats.db"))
 
     from core.artwork import ArtworkCache
+    art_cache = ArtworkCache(
+        max_size_mb=50,
+        cache_dir=os.path.join(tmpdir, "artcache"),
+    )
     root = Dashboard(
         music_player=player,
-        artwork_cache=ArtworkCache(max_size_mb=50),
+        artwork_cache=art_cache,
         config=cfg,
         fullscreen=False,
         plugin_manager=pm,
@@ -223,6 +232,11 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         self.assertGreaterEqual(len(genres), 1)
         for g in genres:
             self.assertIsInstance(g, str)
+        # Multi-value tags are split: both "Rock" and "Pop" must appear,
+        # and neither must appear as the combined "Rock, Pop".
+        self.assertIn("Rock", genres)
+        self.assertIn("Pop", genres)
+        self.assertNotIn("Rock, Pop", genres)
 
         tracks = root.get_tracks_by_artist("Artist0", limit=20)
         self.assertIsInstance(tracks, list)

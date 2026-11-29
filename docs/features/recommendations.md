@@ -64,7 +64,7 @@ Shows albums not played in `days` (default 30) — one track path per album. Exc
 ### New to You
 Shows artists in your library (`album_songs` from MPD `listallinfo`) that you've never played (absent from `plays`).
 
-> **Known limitation (issue 17, item 4):** Multi-value artist tags are stored/compared as combined strings (e.g. `"A, B"`). Splitting them into separate artists is a decided-but-deferred data-model item; the Discover UI should treat combined values as opaque for now.
+> **Known limitation (issue 17, item 4):** Multi-value artist tags are stored/compared as combined strings (e.g. `"A, B"`). Splitting them into separate artists is an **open** data-model item; the Discover UI treats combined values as opaque for now. This is noted in `PHASE_DEVELOPMENT_PLAN.md` as a deferred decision point.
 
 Access requires the Touch Toolkit (Slice 3.1a) for `ScrollList` lists and the Discover screen navigation.
 
