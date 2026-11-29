@@ -48,23 +48,25 @@ def get_similar_artists(artist, limit=10):
 
 ---
 
-## Dashboard Features (Planned — Slice 3.2)
+## Dashboard Features (Discover — Slice 3.2)
 
-The recommendation engine surfaces through the dashboard plugin hooks (`on_song_change`, `on_playback_complete`), but the Discover UI that presents these features arrives in **Slice 3.2**:
+The recommendation engine surfaces through the dashboard plugin hooks (`on_song_change`, `on_playback_complete`), and the **Discover screen** is being built (Slice 3.2) on top of the Touch Toolkit (Slice 3.1a) `ScrollList`.
 
 ### Play Similar
-*(Planned, Slice 3.2)* Queues tracks from artists you've listened to together. Based on artist co-occurrence from listening sessions.
+Queues tracks from artists you've listened to together. Based on artist co-occurrence from listening sessions.
 
 ### Genre Radio
-*(Planned, Slice 3.2)* Shuffles all tracks in a selected genre from the library scan (`album_songs` table).
+Shuffles all tracks in a selected genre from the library scan (`album_songs` table).
 
 ### Revisit
-*(Planned, Slice 3.2)* Shows albums not played in `days` (default 30) — one track path per album. Excludes recently played albums.
+Shows albums not played in `days` (default 30) — one track path per album. Excludes recently played albums.
 
 ### New to You
-*(Planned, Slice 3.2)* Shows artists in your library (`album_songs` from MPD `listallinfo`) that you've never played (absent from `plays`).
+Shows artists in your library (`album_songs` from MPD `listallinfo`) that you've never played (absent from `plays`).
 
-Access requires the Touch Toolkit (Slice 3.1a) for `ScrollList` lists, and Slice 3.2 for the Discover screen navigation.
+> **Known limitation (issue 17, item 4):** Multi-value artist tags are stored/compared as combined strings (e.g. `"A, B"`). Splitting them into separate artists is an **open** data-model item; the Discover UI treats combined values as opaque for now. This is noted in `PHASE_DEVELOPMENT_PLAN.md` as a deferred decision point.
+
+Access requires the Touch Toolkit (Slice 3.1a) for `ScrollList` lists and the Discover screen navigation.
 
 ---
 

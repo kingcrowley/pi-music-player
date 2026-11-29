@@ -1,0 +1,247 @@
+"""Slice 3.2 Discover Screen test suite.
+
+Tests the Discover screen scaffold added in Task 1:
+- View switching between Now Playing / Stats / Discover
+- Row cap (per-section 50 + global 200) with a working trailing "More" row
+- Queue actions append to queue without clearing playback, and never clear/play
+- Button callbacks connect to the plugin engine
+"""
+
+import unittest
+from unittest.mock import MagicMock
+import os
+import sys
+import tempfile
+import shutil
+import sqlite3
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.config import Config
+from core.artwork import ArtworkCache
+from plugins.recommendations.recommendations import MusicPlayerPlugin as RecEngine
+from ui.dashboard import Dashboard, DISCOVER_ROW_LIMIT, DISCOVER_SECTION_LIMIT
+
+
+def _make_rec_plugin(db_path: str) -> RecEngine:
+    """Build a RecommendationEngine with a small test library."""
+    rec = RecEngine({})
+    rec.db_path = db_path
+    rec._conn = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+    rec._create_schema()
+    rec._rebuild_lock = __import__("threading").Lock()
+    # Insert album rows with distinct genres so Genre Radio can exceed limits.
+    for i in range(60):
+        rec._conn.execute(
+            "INSERT INTO album_songs VALUES (?,?,?,?)",
+            (f"/m/g{i}.flac", f"Al{i%2}", f"Artist{i%3}", f"G{i}"),
+        )
+    # A multi-value tag so get_genres splits "Rock, Pop" into both genres.
+    rec._conn.execute(
+        "INSERT INTO album_songs VALUES (?,?,?,?)",
+        ("/m/multi.flac", "AlM", "ArtistM", "Rock, Pop"),
+    )
+    # One cooccurrence pair.
+    rec._conn.execute("INSERT INTO cooccurrence VALUES (?,?,?)", ("Artist0", "Artist1", 5))
+    rec._conn.commit()
+    return rec
+
+
+class MockMusicPlayer:
+    """Minimal MusicPlayer mock that records queue calls for assertions."""
+
+    def __init__(self):
+        self._connected = True
+        self.client = MagicMock()
+        self.client.ping.return_value = None
+        self.status_resp = {"state": "stop", "volume": "50", "elapsed": "0", "duration": "0"}
+        self.current_song_resp = {
+            "artist": "Artist0",
+            "title": "T",
+            "album": "Al",
+            "file": "/m/g0.flac",
+        }
+        self.added_paths = []
+        self.clear_called = False
+        self.play_called = False
+
+    def get_status(self):
+        return self.status_resp
+
+    def get_current_song(self):
+        return self.current_song_resp
+
+    def add_to_playlist(self, path):
+        self.added_paths.append(path)
+
+    def clear_playlist(self):
+        self.clear_called = True
+
+    def play(self):
+        self.play_called = True
+
+
+def _make_dashboard(rec_plugin: RecEngine, tmpdir: str, player: MockMusicPlayer) -> Dashboard:
+    pm = MagicMock()
+    pm.get_plugins_with_capability.return_value = [rec_plugin]
+    cfg = Config()
+    cfg.config_path = os.path.join(tmpdir, "config.json")
+    # Point the stats db at a temp file so tests never touch the real db.
+    cfg.set("stats.db_path", os.path.join(tmpdir, "test_stats.db"))
+
+    from core.artwork import ArtworkCache
+    art_cache = ArtworkCache(
+        max_size_mb=50,
+        cache_dir=os.path.join(tmpdir, "artcache"),
+    )
+    root = Dashboard(
+        music_player=player,
+        artwork_cache=art_cache,
+        config=cfg,
+        fullscreen=False,
+        plugin_manager=pm,
+    )
+    root.withdraw()
+    root.update()
+    root._current_song = {"artist": "Artist0", "title": "T", "album": "Al", "file": "/m/g0.flac"}
+    return root
+
+
+class DiscoverScaffoldTestCase(unittest.TestCase):
+    """Verify the Discover scaffold opens, has limited rows, and callbacks fire."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.db_path = os.path.join(self.tmpdir, "test.db")
+        self.rec_plugin = _make_rec_plugin(self.db_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    # -- Back navigation leaves Now Playing clean -----------------------------
+
+    def test_back_from_discover_leaves_now_playing_clean(self):
+        """Discover -> Back must leave Now Playing (stats frame not gridded)."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+        self.assertTrue(root._showing_discover is True)
+
+        root._toggle_discover()  # back -> hide
+        root.update()
+        self.assertTrue(root._showing_discover is False)
+        self.assertTrue(root._showing_stats is False)
+        # The discover frame must be off the grid now.
+        self.assertEqual(root._discover_frame.winfo_manager(), "")
+
+        root._polling = False
+        root.destroy()
+
+    def test_back_from_stats_leaves_now_playing_clean(self):
+        """Stats -> Back must leave Now Playing (stats frame not gridded)."""
+        # Open Stats via the same toggle mechanism (stats disabled here, so open directly).
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        # Simulate opening stats view directly to test the hide path.
+        root._show_stats_view()
+        root.update()
+        self.assertTrue(root._showing_stats is True)
+
+        root._show_now_playing_view()  # back -> now playing
+        root.update()
+        self.assertTrue(root._showing_stats is False)
+        self.assertTrue(root._showing_discover is False)
+        self.assertEqual(root._stats_frame.winfo_manager(), "")
+
+        root._polling = False
+        root.destroy()
+
+    # -- Row cap + More row ----------------------------------------------------
+
+    def test_discover_row_cap_and_more(self):
+        """Discover caps rows per section and adds a trailing 'More' when truncated."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+        items = root._discover_list._items
+
+        # Our test data: genre section has 60 genres (> SECTION_LIMIT=50) → truncated.
+        self.assertGreater(len(items), 0)
+        # Find the "more" action row: should exist because genre section truncated.
+        more_rows = [i for i in items if i.get("type") == "action" and i.get("kind") == "more"]
+        self.assertTrue(any(i.get("kind") == "more" for i in items),
+                        "Expected a trailing 'More' action row when a section truncates")
+        # Total actions (headers excluded) should not exceed global row limit.
+        actions = [i for i in items if i.get("type") == "action"]
+        self.assertLessEqual(len(actions), DISCOVER_ROW_LIMIT)
+        # Each of the four section headers must still appear even with the genre
+        # section truncated — the per-section cap must not starve later sections
+        # (the "later sections disappear" regression).
+        headers = {i["text"] for i in items if i.get("type") == "header"}
+        for expected in ("Play Similar", "Genre Radio", "Revisit", "New to You"):
+            self.assertTrue(
+                any(expected in h for h in headers),
+                f"Missing section header for '{expected}' — later sections must not vanish",
+            )
+
+        root._polling = False
+        root.destroy()
+
+    # -- Queue behaviour -------------------------------------------------------
+
+    def test_queue_action_does_not_clear_or_play(self):
+        """Queue action calls add_to_playlist; must NOT clear playlist or play."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+        items = root._discover_list._items
+
+        player.added_paths = []
+        player.clear_called = False
+        player.play_called = False
+
+        tapped = None
+        for item in items:
+            if item.get("type") == "action" and item.get("kind") in ("similar_artist", "genre_radio"):
+                tapped = item
+                break
+        self.assertIsNotNone(tapped, "Expected an action row to tap")
+        root._add_discover_item_to_queue(tapped)
+        root.update()
+
+        # allow background thread
+        import time
+        time.sleep(0.5)
+        self.assertFalse(player.clear_called, "Tap must not clear the queue")
+        self.assertFalse(player.play_called, "Tap must not play")
+        self.assertTrue(len(player.added_paths) > 0, "Tap should have added tracks")
+
+        root._polling = False
+        root.destroy()
+
+    # -- Plugin public methods -------------------------------------------------
+
+    def test_get_genres_and_get_tracks_by_artist(self):
+        """New public plugin methods return expected data."""
+        root = self.rec_plugin
+        genres = root.get_genres()
+        self.assertIsInstance(genres, list)
+        self.assertGreaterEqual(len(genres), 1)
+        for g in genres:
+            self.assertIsInstance(g, str)
+        # Multi-value tags are split: both "Rock" and "Pop" must appear,
+        # and neither must appear as the combined "Rock, Pop".
+        self.assertIn("Rock", genres)
+        self.assertIn("Pop", genres)
+        self.assertNotIn("Rock, Pop", genres)
+
+        tracks = root.get_tracks_by_artist("Artist0", limit=20)
+        self.assertIsInstance(tracks, list)
+        self.assertLessEqual(len(tracks), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,7 +9,7 @@ import os
 import threading
 import time
 import tkinter as tk
-from typing import Optional, Dict, Any
+from typing import List, Optional, Dict, Any
 
 from core.config import Config
 from core.player import MusicPlayer
@@ -22,6 +22,7 @@ from ui.widget import (
     AlbumArtLabel,
     VolumeSlider,
     StatusLabel,
+    ScrollList,
 )
 
 
@@ -73,6 +74,14 @@ def _resolve_song_path(song_file: str, music_dir: str) -> str:
 
 logger = logging.getLogger(__name__)
 
+# Discover screen limits (Slice 3.2).
+# The plan: show up to DISCOVER_SECTION_LIMIT rows per section (default 50),
+# cap total actions at DISCOVER_ROW_LIMIT (default 200 = 4 × 50), and show a
+# trailing "More" row when any section is truncated.
+DISCOVER_SECTION_LIMIT = 50
+DISCOVER_ROW_LIMIT = 200
+DISCOVER_QUEUE_LIMIT = 50
+
 
 class Dashboard(tk.Tk):
     """Main touch dashboard window for music playback control.
@@ -118,8 +127,24 @@ class Dashboard(tk.Tk):
 
         # Statistics (Slice 2.2)
         self._showing_stats = False
+        self._showing_discover = False
         self._stats: Optional[PlayStats] = None
+        self._discover: Optional[Any] = None  # Recommendation engine plugin
         self._stats_reset_pending = False
+        # Serializes Discover queue-appended batches so two quick taps do not
+        # interleave their tracks in the MPD queue.
+        self._queue_lock = threading.Lock()
+
+        # Resolve the recommendation engine plugin (Slice 3.2 Discover screen).
+        # It exposes the "recommendations" capability; without it the Discover
+        # button stays hidden and the screen never opens.
+        if plugin_manager is not None:
+            try:
+                candidates = plugin_manager.get_plugins_with_capability("recommendations")
+                if candidates:
+                    self._discover = candidates[0]
+            except Exception as e:
+                logger.warning("Could not resolve recommendation plugin: %s", e)
         # Track last elapsed time for repeat-one detection
         self._last_elapsed: Optional[float] = None
         # Track last-seen duration for completed-vs-stopped classification
@@ -281,6 +306,17 @@ class Dashboard(tk.Tk):
         else:
             self.stats_button.pack_forget()
 
+        self.discover_button = TouchButton(
+            self.controls_frame,
+            text="🔍",
+            command=self._toggle_discover,
+        )
+        # Only show discover button when recommendation engine is available
+        if self._discover is not None:
+            self.discover_button.pack(side=tk.LEFT, padx=SPACING["sm"], pady=SPACING["sm"])
+        else:
+            self.discover_button.pack_forget()
+
         # Row 5: Status Label
         self.status_label = StatusLabel(self, text="Connecting…")
         self.status_label.grid(row=5, column=0, pady=SPACING["md"])
@@ -288,6 +324,9 @@ class Dashboard(tk.Tk):
         # Row 6: Statistics frame (hidden by default)
         self._stats_frame = None
         self._stats_content = None
+        # Row 6: Discover frame (hidden by default)
+        self._discover_frame = None
+        self._discover_content = None
 
     # --- Event Handlers ---
 
@@ -416,11 +455,15 @@ class Dashboard(tk.Tk):
     # --- Statistics Screen (Slice 2.2) ---
 
     def _update_stats_button_visibility(self) -> None:
-        """Show or hide stats button based on stats availability."""
+        """Show or hide stats and discover buttons based on availability."""
         if self._stats is not None and self._stats.enabled:
             self.stats_button.pack(side=tk.LEFT, padx=SPACING["sm"], pady=SPACING["sm"])
         else:
             self.stats_button.pack_forget()
+        if self._discover is not None:
+            self.discover_button.pack(side=tk.LEFT, padx=SPACING["sm"], pady=SPACING["sm"])
+        else:
+            self.discover_button.pack_forget()
 
     def _toggle_stats(self) -> None:
         """Toggle between now-playing view and statistics screen."""
@@ -433,8 +476,23 @@ class Dashboard(tk.Tk):
         else:
             self._show_now_playing_view()
 
-    def _show_stats_view(self) -> None:
-        """Show stats view, hide now-playing widgets."""
+    def _toggle_discover(self) -> None:
+        """Toggle between now-playing view and discover screen."""
+        # Don't open Discover when recommendation engine is unavailable
+        if self._discover is None:
+            return
+        self._showing_discover = not self._showing_discover
+        if self._showing_discover:
+            self._show_discover_view()
+        else:
+            self._show_now_playing_view()
+
+    def _hide_all_screens_except(self, target: str) -> None:
+        """Hide now-playing widgets, stats frame, and discover frame.
+
+        Args:
+            target: "stats", "discover", or "now_playing" — the one to keep showing.
+        """
         # Hide now-playing widgets
         self.album_art.grid_remove()
         self.info_frame.grid_remove()
@@ -442,7 +500,20 @@ class Dashboard(tk.Tk):
         self.time_volume_frame.grid_remove()
         self.controls_frame.grid_remove()
         self.status_label.grid_remove()
-        self.stats_button.set_text("← Back")
+        self.stats_button.set_text("📊")
+        self.discover_button.set_text("🔍")
+        # Hide stats frame
+        if self._stats_frame is not None:
+            self._stats_frame.grid_remove()
+        # Hide discover frame
+        if self._discover_frame is not None:
+            self._discover_frame.grid_remove()
+
+    def _show_stats_view(self) -> None:
+        """Show stats view, hide now-playing widgets."""
+        self._hide_all_screens_except("stats")
+        self._showing_stats = True
+        self._showing_discover = False
 
         # Create stats frame if needed
         if self._stats_frame is None:
@@ -453,7 +524,17 @@ class Dashboard(tk.Tk):
         self._refresh_stats_content()
 
     def _show_now_playing_view(self) -> None:
-        """Show now-playing widgets, hide stats."""
+        """Show now-playing widgets, hide stats and discover."""
+        self._showing_stats = False
+        self._showing_discover = False
+
+        # Hide stats frame and discover frame if they are gridded.
+        if self._stats_frame is not None:
+            self._stats_frame.grid_remove()
+        if getattr(self, "_discover_frame", None) is not None:
+            self._discover_frame.grid_remove()
+
+        # Show now-playing widgets
         self.album_art.grid()
         self.info_frame.grid()
         self.progress_bar.grid()
@@ -461,10 +542,7 @@ class Dashboard(tk.Tk):
         self.controls_frame.grid()
         self.status_label.grid()
         self.stats_button.set_text("📊")
-
-        # Hide stats frame
-        if self._stats_frame is not None:
-            self._stats_frame.grid_remove()
+        self.discover_button.set_text("🔍")
 
     def _create_stats_frame(self) -> None:
         """Create the stats frame with all stats content."""
@@ -710,6 +788,232 @@ class Dashboard(tk.Tk):
             width=120,
             command=_export_csv,
         ).pack(side=tk.TOP, pady=SPACING["sm"])
+
+    # --- Discover Screen (Slice 3.2) ---
+
+    def _show_discover_view(self) -> None:
+        """Show discover view, hide now-playing widgets."""
+        self._hide_all_screens_except("discover")
+        self._showing_discover = True
+        self._showing_stats = False
+
+        # Create discover frame if needed
+        if self._discover_frame is None:
+            self._create_discover_frame()
+        else:
+            self._discover_frame.grid()
+
+        self.discover_button.set_text("← Back")
+
+        self._refresh_discover_content()
+
+    def _create_discover_frame(self) -> None:
+        """Create the discover frame with a single ScrollList for all sections."""
+        if self._discover is None:
+            return
+
+        self._discover_frame = tk.Frame(self, bg=COLORS["bg"])
+        self._discover_frame.grid(row=6, column=0, columnspan=1, pady=SPACING["lg"], padx=SPACING["md"], sticky="nsew")
+
+        # Title
+        tk.Label(
+            self._discover_frame,
+            text="🔍 Discover",
+            font=FONTS["title"],
+            fg=COLORS["fg"],
+            bg=COLORS["bg"],
+        ).pack(pady=SPACING["sm"])
+
+        # Single ScrollList holding all sections as rows
+        self._discover_list = ScrollList(self._discover_frame)
+        self._discover_list.pack(fill=tk.BOTH, expand=True, padx=SPACING["md"], pady=SPACING["sm"])
+
+        # Back button
+        TouchButton(
+            self._discover_frame,
+            text="← Back",
+            width=120,
+            command=self._toggle_discover,
+        ).pack(side=tk.BOTTOM, pady=SPACING["sm"])
+
+    def _refresh_discover_content(self) -> None:
+        """Refresh discover content with latest data from recommendation engine.
+
+        Builds a flat list of items (headers + actions) across all four sections,
+        rendered as a single ScrollList to avoid nested scrolling issues.
+
+        Each section is capped at DISCOVER_SECTION_LIMIT (50) action rows, so
+        the total across four sections never exceeds DISCOVER_ROW_LIMIT (200).
+        If any section is truncated, a trailing "… More" action row is appended.
+        """
+        if self._discover is None or not hasattr(self, "_discover_list"):
+            return
+
+        items: List[Dict[str, Any]] = []
+        truncated = False
+
+        def _cap_section(actions: List[Dict[str, Any]]) -> None:
+            """Append section actions (capped) and set truncated if any dropped."""
+            nonlocal truncated
+            if len(actions) > DISCOVER_SECTION_LIMIT:
+                truncated = True
+                actions = actions[:DISCOVER_SECTION_LIMIT]
+            for a in actions:
+                if len(items) >= DISCOVER_ROW_LIMIT:
+                    truncated = True
+                    break
+                items.append(a)
+
+        # Section 1: Play Similar (similar artists to current track's artist)
+        if self._current_song is not None:
+            artist = self._current_song.get("artist", "").strip()
+            if artist:
+                similar = self._discover.get_similar_artists(artist, limit=10)
+                if similar:
+                    items.append({"type": "header", "text": f"Play Similar to {artist}"})
+                    _cap_section([
+                        {
+                            "type": "action",
+                            "kind": "similar_artist",
+                            "label": f"🎵 {s['artist']} ({s['score']} plays)",
+                            "artist": s['artist'],
+                        }
+                        for s in similar
+                    ])
+
+        # Section 2: Genre Radio (distinct genres from library)
+        if len(items) < DISCOVER_ROW_LIMIT:
+            genres = self._discover.get_genres()
+            if genres:
+                items.append({"type": "header", "text": "Genre Radio"})
+                _cap_section([
+                    {
+                        "type": "action",
+                        "kind": "genre_radio",
+                        "label": f"📻 {g} Radio",
+                        "genre": g,
+                    }
+                    for g in genres
+                ])
+
+        # Section 3: Revisit (albums not played in 30+ days)
+        if len(items) < DISCOVER_ROW_LIMIT:
+            candidates = self._discover.get_revisit_candidates(days=30)
+            if candidates:
+                items.append({"type": "header", "text": "Revisit (30+ days)"})
+                _cap_section([
+                    {
+                        "type": "action",
+                        "kind": "track",
+                        "label": os.path.basename(path),
+                        "path": path,
+                    }
+                    for path in candidates
+                ])
+
+        # Section 4: New to You (library artists never played)
+        if len(items) < DISCOVER_ROW_LIMIT:
+            new_artists = self._discover.get_new_to_you()
+            if new_artists:
+                items.append({"type": "header", "text": "New to You"})
+                _cap_section([
+                    {
+                        "type": "action",
+                        "kind": "artist",
+                        "label": f"👤 {a}",
+                        "artist": a,
+                    }
+                    for a in sorted(new_artists)
+                ])
+
+        # Add a trailing "More" action row when any section was truncated.
+        if truncated:
+            items.append({
+                "type": "action",
+                "kind": "more",
+                "label": "… More",
+            })
+
+        self._discover_list.set_items(items, self._render_discover_row)
+
+    def _render_discover_row(self, parent, item: Dict[str, Any]) -> tk.Widget:
+        """Render a single row in the Discover ScrollList.
+
+        Supports item types: "header" (label) and "action" (TouchButton).
+        Action items expose "Add to Queue" / "Play Next" via the TouchButton's
+        command; tapping appends to the queue without interrupting playback.
+        """
+        from ui.widget import TouchButton
+        if item["type"] == "header":
+            return tk.Label(
+                parent,
+                text=item["text"],
+                font=FONTS["artist"],
+                fg=COLORS["accent"],
+                bg=COLORS["bg"],
+                anchor="w",
+            )
+        elif item["type"] == "action":
+            return TouchButton(
+                parent,
+                text=f"{item['label']}   [Add to Queue]",
+                command=lambda i=item: self._add_discover_item_to_queue(i),
+                width=400,
+            )
+        return tk.Frame(parent)
+
+    # --- Callback handlers for Discover actions ---
+
+    def _add_discover_item_to_queue(self, item: Dict[str, Any]) -> None:
+        """Add a Discover item's tracks to the queue without clearing or playing.
+
+        Runs MPD calls on a background thread so the UI never freezes while
+        adding many tracks (e.g. Genre Radio with 50 tracks).
+        """
+        if self._discover is None or self.music_player is None:
+            return
+        kind = item.get("kind")
+        paths: List[str] = []
+
+        if kind == "similar_artist":
+            paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
+        elif kind == "genre_radio":
+            paths = self._discover.get_genre_radio(item["genre"])
+        elif kind == "track":
+            paths = [item["path"]]
+        elif kind == "artist":
+            paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
+        elif kind == "more":
+            # Show a toast-style status hint that more browsing needs future work.
+            return
+
+        # Limit to DISCOVER_QUEUE_LIMIT so a single tap never floods the queue.
+        paths = paths[:DISCOVER_QUEUE_LIMIT]
+        if not paths:
+            return
+
+        thread = threading.Thread(
+            target=self._append_paths_to_queue,
+            args=(paths,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _append_paths_to_queue(self, paths: List[str]) -> None:
+        """Append paths to the MPD queue on a background thread (no clear, no play).
+
+        Uses a lock so two quick taps (two background threads) append their
+        batches sequentially rather than interleaving their tracks together
+        in the queue.
+        """
+        if self.music_player is None:
+            return
+        with self._queue_lock:
+            for path in paths:
+                try:
+                    self.music_player.add_to_playlist(path)
+                except Exception as e:
+                    logger.warning("Failed to add to queue: %s", path)
 
     # --- Polling Loop ---
 

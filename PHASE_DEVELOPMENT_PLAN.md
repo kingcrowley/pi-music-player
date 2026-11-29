@@ -1007,6 +1007,16 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
 ### Slice 3.2: Discovery Features in UI
 **Goal:** Surface recommendations in the dashboard
 
+> **Ordering note:** Slice 3.2 is being developed ahead of the main dashboard
+> migration (issue 21) because it only depends on the Touch Toolkit primitives
+> from Slice 3.1a (GestureRecognizer, ScrollList, bind_gestures). The Discover
+> screen and the Now Playing / Stats / Discover toggle are self-contained.
+
+> **Known limitation (issue 17, item 4):** Multi-value artist tags (e.g. "A, B")
+> are stored and compared as opaque combined strings. Splitting them into
+> separate artists is an open item, deferred to a future data-model slice. The
+> Discover UI treats combined values as single artist names for now.
+
 **Requires:** Slice 3.1, Slice 3.1a
 
 #### Deliverables
