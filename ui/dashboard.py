@@ -24,7 +24,6 @@ from ui.widget import (
     StatusLabel,
     ScrollList,
 )
-from ui.gestures import GestureRecognizer, bind_gestures
 
 
 def _get_mpd_music_dir(config: Config) -> str:
@@ -607,7 +606,7 @@ class Dashboard(tk.Tk):
                 font=FONTS["status"],
                 fg=COLORS["fg"],
                 bg=COLORS["bg"],
-                justify=tk.LEFT,
+                anchor="w",
                 wraplength=400,
             )
         if item["type"] == "action" and item.get("kind") == "export_csv":
@@ -661,6 +660,8 @@ class Dashboard(tk.Tk):
         """Refresh stats content with latest data."""
         if self._stats is None or not hasattr(self, "_stats_list"):
             return
+        # Clear any stale export message from a previous view.
+        self._stats_export_status.config(text="", fg=COLORS["muted"])
 
         items: List[Dict[str, Any]] = []
 
@@ -689,10 +690,11 @@ class Dashboard(tk.Tk):
         heatmap = self._stats.get_listening_time_heatmap()
         if heatmap:
             items.append({"type": "header", "text": "Listening Time (by day/hour)"})
+            day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
             for day_idx in range(7):
                 if heatmap[day_idx]:
                     hours = ", ".join([f"{h}:00={m}min" for h, m in sorted(heatmap[day_idx].items())])
-                    items.append({"type": "text", "text": f"{hours}"})
+                    items.append({"type": "text", "text": f"{day_names[day_idx]}: {hours}"})
 
         # Most Played Tracks
         top_tracks = self._stats.get_top_tracks(20)
@@ -701,7 +703,7 @@ class Dashboard(tk.Tk):
             for t in top_tracks[:10]:
                 items.append({
                     "type": "text",
-                    "text": f"{t['artist'] or t['file'] or '(unknown)'} - {t['album'] or '(unknown)'} - {t['title'] or t['file'] or '(unknown)'} ({t['play_count']} plays)",
+                    "text": f"{t['artist'] or t['file'] or '(unknown)'} - {t['album'] or '(unknown)'}: {t['title'] or t['file'] or '(unknown)'} ({t['play_count']} plays)",
                 })
 
         # Recent History - one row per play so the list can scroll through it.
