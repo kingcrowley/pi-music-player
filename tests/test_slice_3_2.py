@@ -8,7 +8,7 @@ Tests the Discover screen scaffold added in Task 1:
 """
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import os
 import sys
 import tempfile
@@ -84,8 +84,7 @@ class MockMusicPlayer:
 def _make_dashboard(rec_plugin: RecEngine, tmpdir: str, player: MockMusicPlayer) -> Dashboard:
     pm = MagicMock()
     pm.get_plugins_with_capability.return_value = [rec_plugin]
-    cfg = Config()
-    cfg.config_path = os.path.join(tmpdir, "config.json")
+    cfg = Config(os.path.join(tmpdir, "config.json"))
     # Point the stats db at a temp file so tests never touch the real db.
     cfg.set("stats.db_path", os.path.join(tmpdir, "test_stats.db"))
 
@@ -94,13 +93,14 @@ def _make_dashboard(rec_plugin: RecEngine, tmpdir: str, player: MockMusicPlayer)
         max_size_mb=50,
         cache_dir=os.path.join(tmpdir, "artcache"),
     )
-    root = Dashboard(
-        music_player=player,
-        artwork_cache=art_cache,
-        config=cfg,
-        fullscreen=False,
-        plugin_manager=pm,
-    )
+    with patch.object(Dashboard, "_start_poll_loop"):
+        root = Dashboard(
+            music_player=player,
+            artwork_cache=art_cache,
+            config=cfg,
+            fullscreen=False,
+            plugin_manager=pm,
+        )
     root.withdraw()
     root.update()
     root._current_song = {"artist": "Artist0", "title": "T", "album": "Al", "file": "/m/g0.flac"}
@@ -160,7 +160,7 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
     # -- Row cap + More row ----------------------------------------------------
 
     def test_discover_row_cap_and_more(self):
-        """Discover caps rows per section and adds a trailing 'More' when truncated."""
+        """Discover caps rows per section and adds a per-section 'More' label when truncated."""
         player = MockMusicPlayer()
         root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
         root._toggle_discover()
@@ -169,10 +169,17 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
 
         # Our test data: genre section has 60 genres (> SECTION_LIMIT=50) → truncated.
         self.assertGreater(len(items), 0)
-        # Find the "more" action row: should exist because genre section truncated.
-        more_rows = [i for i in items if i.get("type") == "action" and i.get("kind") == "more"]
-        self.assertTrue(any(i.get("kind") == "more" for i in items),
-                        "Expected a trailing 'More' action row when a section truncates")
+        # A per-section 'More' label should appear (e.g. "Showing 50 of 60 genres").
+        more_labels = [
+            i for i in items if i.get("type") == "action" and i.get("kind") == "more"
+        ]
+        self.assertGreater(len(more_labels), 0,
+                           "Expected a per-section 'More' label when a section truncates")
+        # Check user-friendly wording: "Showing {limit} of {total} ..."
+        self.assertTrue(
+            more_labels[0]["label"].startswith("Showing 50 of"),
+            f"Expected 'Showing 50 of ...' wording, got: {more_labels[0]['label']}",
+        )
         # Total actions (headers excluded) should not exceed global row limit.
         actions = [i for i in items if i.get("type") == "action"]
         self.assertLessEqual(len(actions), DISCOVER_ROW_LIMIT)
@@ -185,6 +192,46 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
                 any(expected in h for h in headers),
                 f"Missing section header for '{expected}' — later sections must not vanish",
             )
+
+        root._polling = False
+        root.destroy()
+
+    def test_discover_more_label_after_truncated_section(self):
+        """Each truncated section has a per-section 'More' label right after its header."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+        items = root._discover_list._items
+
+        # Genre Radio section has 60 genres (> SECTION_LIMIT=50) → truncated,
+        # so a per-section More label should appear after its header.
+        # Find the Genre Radio header and verify a More label follows it.
+        genre_header_idx = None
+        for i, item in enumerate(items):
+            if (item.get("type") == "header"
+                    and item.get("text") == "Genre Radio"):
+                genre_header_idx = i
+                break
+        self.assertIsNotNone(genre_header_idx,
+                             "Genre Radio header should exist in test data")
+
+        # The More label should appear within the first few items after the header.
+        # (It's appended inside _cap_section right after the capped actions.)
+        found_more_after_header = False
+        for i in range(genre_header_idx + 1, min(genre_header_idx + 5, len(items))):
+            if (items[i].get("type") == "action"
+                    and items[i].get("kind") == "more"):
+                found_more_after_header = True
+                self.assertTrue(
+                    items[i]["label"].startswith("Showing 50 of"),
+                    f"Expected 'Showing 50 of ...' wording, got: {items[i]['label']}",
+                )
+                break
+        self.assertTrue(
+            found_more_after_header,
+            "Expected a per-section 'More' label to appear after the Genre Radio header",
+        )
 
         root._polling = False
         root.destroy()
@@ -241,6 +288,44 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         tracks = root.get_tracks_by_artist("Artist0", limit=20)
         self.assertIsInstance(tracks, list)
         self.assertLessEqual(len(tracks), 20)
+
+    def test_queue_lock_concurrent(self):
+        """Two concurrent _append_paths_to_queue calls don't interleave batches."""
+        import time
+        import threading
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+
+        # Slow down add_to_playlist so the two threads overlap.
+        original_add = player.add_to_playlist
+
+        def slow_add(path):
+            time.sleep(0.01)
+            original_add(path)
+
+        player.add_to_playlist = slow_add
+
+        batch_a = [f"/m/a{i}.flac" for i in range(10)]
+        batch_b = [f"/m/b{i}.flac" for i in range(10)]
+
+        errors = []
+
+        def run(batch):
+            try:
+                root._append_paths_to_queue(batch)
+            except Exception as e:
+                errors.append(e)
+
+        t1 = threading.Thread(target=run, args=(batch_a,))
+        t2 = threading.Thread(target=run, args=(batch_b,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        # Each batch must be contiguous (no interleaving).
+        self.assertIn(player.added_paths, [batch_a + batch_b, batch_b + batch_a])
 
 
 if __name__ == "__main__":

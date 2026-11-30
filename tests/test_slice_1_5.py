@@ -11,10 +11,11 @@ import os
 import shutil
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.stats import PlayStats
 from ui.styles import TOUCH_TARGET_SIZE, COLORS, FONTS, SPACING, WINDOW
 from core.plugin_base import MusicPlayerPlugin, PluginManifest, load_manifest, load_plugin_class
 from plugins import PluginManager
@@ -25,6 +26,17 @@ class Slice15TestCase(unittest.TestCase):
 
     def setUp(self):
         self.tmpdirs = []
+        # Patch PlayStats.DEFAULT_DB_PATH to a temp file so plugin loads
+        # never touch the real play_stats.db. The plugin reads it at load time,
+        # so the patch must be active before any plugin is loaded.
+        # Use mkdtemp (not mktemp — it's deprecated) so SQLite's -wal/-shm
+        # sidecars live inside the dir and are cleaned up together.
+        self._temp_db_dir = tempfile.mkdtemp(prefix="slice15-stats-")
+        self._temp_db_path = os.path.join(self._temp_db_dir, "test_stats.db")
+        self.tmpdirs.append(self._temp_db_dir)
+        patcher = patch.object(PlayStats, "DEFAULT_DB_PATH", self._temp_db_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         for d in self.tmpdirs:
@@ -161,6 +173,7 @@ class Slice15TestCase(unittest.TestCase):
             self.assertTrue(mgr is not None, "PluginManager creates successfully")
             mgr.load_plugins()
         finally:
+            mgr.shutdown_all()
             root.destroy()
 
     def test_plugin_manager_load_nonexistent(self):

@@ -850,17 +850,19 @@ class Dashboard(tk.Tk):
             return
 
         items: List[Dict[str, Any]] = []
-        truncated = False
 
-        def _cap_section(actions: List[Dict[str, Any]]) -> None:
-            """Append section actions (capped) and set truncated if any dropped."""
-            nonlocal truncated
-            if len(actions) > DISCOVER_SECTION_LIMIT:
-                truncated = True
+        def _cap_section(actions: List[Dict[str, Any]], section_label: str) -> None:
+            """Append section actions (capped) and add a user-facing "More" label if truncated."""
+            total = len(actions)
+            if total > DISCOVER_SECTION_LIMIT:
+                items.append({
+                    "type": "action",
+                    "kind": "more",
+                    "label": f"Showing {DISCOVER_SECTION_LIMIT} of {total} {section_label}",
+                })
                 actions = actions[:DISCOVER_SECTION_LIMIT]
             for a in actions:
                 if len(items) >= DISCOVER_ROW_LIMIT:
-                    truncated = True
                     break
                 items.append(a)
 
@@ -879,7 +881,7 @@ class Dashboard(tk.Tk):
                             "artist": s['artist'],
                         }
                         for s in similar
-                    ])
+                    ], "similar artists")
 
         # Section 2: Genre Radio (distinct genres from library)
         if len(items) < DISCOVER_ROW_LIMIT:
@@ -894,7 +896,7 @@ class Dashboard(tk.Tk):
                         "genre": g,
                     }
                     for g in genres
-                ])
+                ], "genres")
 
         # Section 3: Revisit (albums not played in 30+ days)
         if len(items) < DISCOVER_ROW_LIMIT:
@@ -909,7 +911,7 @@ class Dashboard(tk.Tk):
                         "path": path,
                     }
                     for path in candidates
-                ])
+                ], "albums")
 
         # Section 4: New to You (library artists never played)
         if len(items) < DISCOVER_ROW_LIMIT:
@@ -924,15 +926,7 @@ class Dashboard(tk.Tk):
                         "artist": a,
                     }
                     for a in sorted(new_artists)
-                ])
-
-        # Add a trailing "More" action row when any section was truncated.
-        if truncated:
-            items.append({
-                "type": "action",
-                "kind": "more",
-                "label": "… More",
-            })
+                ], "artists")
 
         self._discover_list.set_items(items, self._render_discover_row)
 
@@ -950,6 +944,16 @@ class Dashboard(tk.Tk):
                 text=item["text"],
                 font=FONTS["artist"],
                 fg=COLORS["accent"],
+                bg=COLORS["bg"],
+                anchor="w",
+            )
+        elif item["type"] == "action" and item.get("kind") == "more":
+            # Informational row: more items exist but browsing is not wired yet.
+            return tk.Label(
+                parent,
+                text=item["label"],
+                font=FONTS["status"],
+                fg=COLORS["muted"],
                 bg=COLORS["bg"],
                 anchor="w",
             )

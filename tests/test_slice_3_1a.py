@@ -393,5 +393,28 @@ class ScrollListTkAdapterTests(unittest.TestCase):
         self.assertEqual(selected[0]["label"], "Row 10")
 
 
+    def test_scrolllist_gets_gesture_bindings(self):
+        """Drag on empty canvas space scrolls the list (proves gesture bindings).
+        Without gesture bindings, a drag on empty canvas space does nothing.
+        The ScrollList init binds the recognizer to its canvas, so this test
+        verifies those bindings are active and working.
+        """
+        # Start at top, drag UP (smaller y) to reveal items below.
+        self.list._canvas.yview_moveto(0.0)
+        self.root.update()
+        # Start drag on canvas at lower position.
+        self.list._canvas.event_generate("<ButtonPress-1>", x=100, y=100)
+        self.root.update()
+        # Move UP (smaller y) to reveal items below.
+        self.list._canvas.event_generate("<B1-Motion>", x=100, y=60)
+        self.root.update()
+        # Release.
+        self.list._canvas.event_generate("<ButtonRelease-1>", x=100, y=60)
+        self.root.update()
+        # The list should have scrolled since the gesture recognizer is bound
+        # to the canvas via bind_gestures in ScrollList.__init__.
+        self.assertGreater(self.list._canvas.yview()[0], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
