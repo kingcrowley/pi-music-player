@@ -94,6 +94,11 @@ class GestureRecognizer:
     # public API
     # ------------------------------------------------------------------
 
+    @property
+    def long_press_ms(self) -> int:
+        """Return the long-press threshold in milliseconds."""
+        return self._long_press_ms
+
     def press(self, x: float, y: float, t: float) -> List[Tuple]:
         """Begin a press sequence. Returns [] (contract: nothing emitted yet)."""
         self._reset()
@@ -242,9 +247,11 @@ def bind_gestures(
     - Binds ``<ButtonPress-1>``, ``<B1-Motion>`` and ``<ButtonRelease-1>`` with
       ``add="+"`` on ``widget`` and every descendant (X11's implicit grab sends
       motion/release only to the widget that was pressed).
-    - Never binds on the root window or the ``all`` bindtag.
-    - Widgets in ``exclude`` and their descendants are skipped (the
-      ``ProgressBar``, which seeks on ``<Button-1>``, is always excluded).
+    - Intended for a content frame, not the root window or the ``all``
+      bindtag; binding there is unsupported and not guarded against.
+    - Widgets in ``exclude`` and their descendants are skipped. Always pass
+      widgets that handle their own presses (e.g. the ``ProgressBar``, which
+      seeks on ``<Button-1>``) via ``exclude``.
     - Converts via ``event.x_root`` / ``event.y_root``.
     - Uses ``time.monotonic()`` (not ``event.time``, which wraps at 32 bits and
       is 0 for ``event_generate``).
@@ -285,7 +292,7 @@ def bind_gestures(
         if callable(widget_after):
             try:
                 state["timer"] = widget_after(
-                    recognizer._long_press_ms, _fire_long_press
+                    recognizer.long_press_ms, _fire_long_press
                 )
             except Exception:
                 state["timer"] = None
