@@ -24,6 +24,7 @@ from ui.widget import (
     StatusLabel,
     ScrollList,
 )
+from ui.gestures import GestureRecognizer, bind_gestures
 
 
 def _get_mpd_music_dir(config: Config) -> str:
@@ -323,7 +324,7 @@ class Dashboard(tk.Tk):
 
         # Row 6: Statistics frame (hidden by default)
         self._stats_frame = None
-        self._stats_content = None
+        self._stats_list = None
         # Row 6: Discover frame (hidden by default)
         self._discover_frame = None
         self._discover_content = None
@@ -561,233 +562,160 @@ class Dashboard(tk.Tk):
             bg=COLORS["bg"],
         ).pack(pady=SPACING["sm"])
 
-        # Content frame with canvas for scrolling (mouse wheel + touch drag)
-        self._stats_canvas = tk.Canvas(self._stats_frame, bg=COLORS["bg"], highlightthickness=0)
-        v_scrollbar = tk.Scrollbar(self._stats_frame, orient=tk.VERTICAL, command=self._stats_canvas.yview)
-        self._stats_canvas.configure(yscrollcommand=v_scrollbar.set)
+        # Scrollable stats list (Slice 3.1a replaced the hand-rolled canvas +
+        # per-label drag bindings with ScrollList, which binds the canvas and
+        # rows itself and handles mouse wheel + touch drag).
+        self._stats_list = ScrollList(self._stats_frame)
+        self._stats_list.pack(fill=tk.BOTH, expand=True, padx=SPACING["md"], pady=SPACING["sm"])
 
-        v_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self._stats_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=SPACING["md"], pady=SPACING["md"])
+        # Bottom row: back button + export status label.
+        bottom_frame = tk.Frame(self._stats_frame, bg=COLORS["bg"])
+        bottom_frame.pack(side=tk.BOTTOM, pady=SPACING["sm"], padx=SPACING["md"])
 
-        self._stats_content = tk.Frame(self._stats_canvas, bg=COLORS["bg"])
-        self._stats_canvas.create_window((0, 0), window=self._stats_content, anchor="nw")
-
-        # Update scroll region when content changes
-        def _on_content_configure(event):
-            self._stats_canvas.configure(scrollregion=self._stats_canvas.bbox("all"))
-
-        self._stats_content.bind("<Configure>", _on_content_configure)
-
-        # Mouse-wheel scrolling (desktop) and touch-drag scrolling (Pi touchscreen)
-        def _on_wheel(event):
-            # Windows/Linux: event.delta is a multiple of 120; macOS: small ints.
-            step = -1 if event.delta > 0 else 1
-            self._stats_canvas.yview_scroll(step, "units")
-
-        # Bind on the content frame and its labels too: the labels are
-        # children of _stats_content, not the canvas, so a drag that starts on
-        # the text would otherwise do nothing.
-        self._stats_content.bind("<ButtonPress-1>", self._on_stats_drag_start)
-        self._stats_content.bind("<B1-Motion>", self._on_stats_drag_move)
-        self._stats_canvas.bind("<Enter>", lambda e: self._stats_canvas.bind_all("<MouseWheel>", _on_wheel))
-        self._stats_canvas.bind("<Leave>", lambda e: self._stats_canvas.unbind_all("<MouseWheel>"))
-        self._stats_canvas.bind("<ButtonPress-1>", self._on_stats_drag_start)
-        self._stats_canvas.bind("<B1-Motion>", self._on_stats_drag_move)
-
-        # Back button
         TouchButton(
-            self._stats_frame,
+            bottom_frame,
             text="← Back",
             width=120,
             command=self._toggle_stats,
-        ).pack(side=tk.BOTTOM, pady=SPACING["sm"])
+        ).pack(side=tk.LEFT, padx=SPACING["sm"])
 
-    def _canvas_coords(self, event):
-        """Convert an event's coords to canvas coordinates.
+        self._stats_export_status = tk.Label(
+            bottom_frame,
+            text="",
+            font=FONTS["status"],
+            fg=COLORS["muted"],
+            bg=COLORS["bg"],
+            justify=tk.LEFT,
+        )
+        self._stats_export_status.pack(side=tk.RIGHT, fill=tk.X)
 
-        event.x/event.y are relative to whichever widget received the event.
-        A drag that starts on a Label reports label-local coordinates, which
-        are meaningless to the canvas. Translate via root coordinates so the
-        drag works the same whether it starts on the canvas or any child.
+    def _render_stats_row(self, parent, item: Dict[str, Any]) -> tk.Widget:
+        """Render a single stats row in the ScrollList."""
+        if item["type"] == "header":
+            return tk.Label(
+                parent,
+                text=item["text"],
+                font=FONTS["artist"],
+                fg=COLORS["accent"],
+                bg=COLORS["bg"],
+                anchor="w",
+            )
+        if item["type"] == "text":
+            return tk.Label(
+                parent,
+                text=item["text"],
+                font=FONTS["status"],
+                fg=COLORS["fg"],
+                bg=COLORS["bg"],
+                justify=tk.LEFT,
+                wraplength=400,
+            )
+        if item["type"] == "action" and item.get("kind") == "export_csv":
+            return TouchButton(
+                parent,
+                text="Export CSV",
+                width=120,
+                command=self._export_stats_csv,
+            )
+        return tk.Frame(parent)
+
+    def _export_stats_csv(self) -> None:
+        """Export play statistics to CSV and show the result in the status label."""
+        if self._stats is None:
+            return
+        try:
+            csv_path = self._stats.export_csv()
+            if csv_path:
+                self._stats_export_status.config(
+                    text=f"Exported to: {csv_path}", fg=COLORS["warning"]
+                )
+            else:
+                self._stats_export_status.config(
+                    text="Export failed: check disk space/permissions",
+                    fg=COLORS["danger"],
+                )
+        except Exception as e:
+            logger.warning("CSV export failed: %s", e)
+            self._stats_export_status.config(
+                text="Export failed: check disk space/permissions",
+                fg=COLORS["danger"],
+            )
+
+    def _format_history_row(self, h: Dict[str, Any]) -> str:
+        """Format one recent-history entry as a single display line.
+
+        Kept as a helper so the per-row history is easy to test and so the
+        f-string never nests its own quote type (Python 3.8-3.11 rule).
         """
-        root_x = event.x_root - self._stats_canvas.winfo_rootx()
-        root_y = event.y_root - self._stats_canvas.winfo_rooty()
-        return root_x, root_y
-
-    def _on_stats_drag_start(self, event):
-        """Start a drag scroll on the stats canvas."""
-        x, y = self._canvas_coords(event)
-        self._stats_canvas.scan_mark(x, y)
-
-    def _on_stats_drag_move(self, event):
-        """Drag-scroll the stats canvas while tracking the cursor."""
-        x, y = self._canvas_coords(event)
-        self._stats_canvas.scan_dragto(x, y, gain=1)
+        ended_at = h.get("ended_at")
+        if ended_at:
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ended_at))
+        else:
+            stamp = "(in progress)"
+        artist = h.get("artist") or h.get("file") or "(unknown)"
+        album = h.get("album") or "(unknown)"
+        title = h.get("title") or h.get("file") or "(unknown)"
+        return f"{stamp}: {artist} - {album} ({title})"
 
     def _refresh_stats_content(self) -> None:
         """Refresh stats content with latest data."""
-        if self._stats is None or self._stats_content is None:
+        if self._stats is None or not hasattr(self, "_stats_list"):
             return
 
-        # Clear existing content
-        for widget in self._stats_content.winfo_children():
-            widget.destroy()
+        items: List[Dict[str, Any]] = []
 
         # Top Artists
         artist_playcounts = self._stats.get_artist_playcounts()
         if artist_playcounts:
-            artist_text = "\n".join([f"{a}: {c} plays" for a, c in list(artist_playcounts.items())[:5]])
-            lbl = tk.Label(
-                self._stats_content,
-                text="Top Artists\n" + artist_text,
-                font=FONTS["artist"],
-                fg=COLORS["fg"],
-                bg=COLORS["bg"],
-                justify=tk.LEFT,
-                wraplength=400,
-            )
-            lbl.bind("<ButtonPress-1>", self._on_stats_drag_start)
-            lbl.bind("<B1-Motion>", self._on_stats_drag_move)
-            lbl.pack(pady=SPACING["xs"], anchor=tk.W)
+            items.append({"type": "header", "text": "Top Artists"})
+            for a, c in list(artist_playcounts.items())[:5]:
+                items.append({"type": "text", "text": f"{a}: {c} plays"})
 
         # Top Albums
         album_playcounts = self._stats.get_album_playcounts()
         if album_playcounts:
-            # Keys are (artist, album) tuples — format as "Artist - Album".
-            album_text = "\n".join(
-                [f"{a} - {al}: {c} plays" for (a, al), c in list(album_playcounts.items())[:5]]
-            )
-            lbl = tk.Label(
-                self._stats_content,
-                text="Top Albums\n" + album_text,
-                font=FONTS["album"],
-                fg=COLORS["fg"],
-                bg=COLORS["bg"],
-                justify=tk.LEFT,
-                wraplength=400,
-            )
-            lbl.bind("<ButtonPress-1>", self._on_stats_drag_start)
-            lbl.bind("<B1-Motion>", self._on_stats_drag_move)
-            lbl.pack(pady=SPACING["xs"], anchor=tk.W)
+            items.append({"type": "header", "text": "Top Albums"})
+            for (a, al), c in list(album_playcounts.items())[:5]:
+                items.append({"type": "text", "text": f"{a} - {al}: {c} plays"})
 
         # Skip Rate
         skip_rates = self._stats.get_skip_rate()
         if skip_rates:
-            skip_text = "\n".join([f"{a}: {r:.0f}%" for a, r in list(skip_rates.items())[:5]])
-            lbl = tk.Label(
-                self._stats_content,
-                text="Skip Rate\n" + skip_text,
-                font=FONTS["status"],
-                fg=COLORS["fg"],
-                bg=COLORS["bg"],
-                justify=tk.LEFT,
-                wraplength=400,
-            )
-            lbl.bind("<ButtonPress-1>", self._on_stats_drag_start)
-            lbl.bind("<B1-Motion>", self._on_stats_drag_move)
-            lbl.pack(pady=SPACING["xs"], anchor=tk.W)
+            items.append({"type": "header", "text": "Skip Rate"})
+            for a, r in list(skip_rates.items())[:5]:
+                items.append({"type": "text", "text": f"{a}: {r:.0f}%"})
 
         # Listening Time Heatmap
         heatmap = self._stats.get_listening_time_heatmap()
         if heatmap:
-            heatmap_text = "Listening Time (by day/hour)\n"
-            day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            items.append({"type": "header", "text": "Listening Time (by day/hour)"})
             for day_idx in range(7):
                 if heatmap[day_idx]:
                     hours = ", ".join([f"{h}:00={m}min" for h, m in sorted(heatmap[day_idx].items())])
-                    heatmap_text += f"{day_names[day_idx]}: {hours}\n"
-            lbl = tk.Label(
-                self._stats_content,
-                text=heatmap_text,
-                font=FONTS["status"],
-                fg=COLORS["fg"],
-                bg=COLORS["bg"],
-                justify=tk.LEFT,
-                wraplength=400,
-            )
-            lbl.bind("<ButtonPress-1>", self._on_stats_drag_start)
-            lbl.bind("<B1-Motion>", self._on_stats_drag_move)
-            lbl.pack(pady=SPACING["xs"], anchor=tk.W)
+                    items.append({"type": "text", "text": f"{hours}"})
 
         # Most Played Tracks
         top_tracks = self._stats.get_top_tracks(20)
         if top_tracks:
-            track_text = "\n".join(
-                [
-                    f"{t['artist'] or t['file'] or '(unknown)'} - "
-                    f"{t['album'] or '(unknown)'}: "
-                    f"{t['title'] or t['file'] or '(unknown)'} ({t['play_count']} plays)"
-                    for t in top_tracks[:10]
-                ]
-            )
-            lbl = tk.Label(
-                self._stats_content,
-                text="Most Played Tracks\n" + track_text,
-                font=FONTS["status"],
-                fg=COLORS["fg"],
-                bg=COLORS["bg"],
-                justify=tk.LEFT,
-                wraplength=400,
-            )
-            lbl.bind("<ButtonPress-1>", self._on_stats_drag_start)
-            lbl.bind("<B1-Motion>", self._on_stats_drag_move)
-            lbl.pack(pady=SPACING["xs"], anchor=tk.W)
+            items.append({"type": "header", "text": "Most Played Tracks"})
+            for t in top_tracks[:10]:
+                items.append({
+                    "type": "text",
+                    "text": f"{t['artist'] or t['file'] or '(unknown)'} - {t['album'] or '(unknown)'} - {t['title'] or t['file'] or '(unknown)'} ({t['play_count']} plays)",
+                })
 
-        # Recent History (last 20 plays)
+        # Recent History - one row per play so the list can scroll through it.
         recent_history = self._stats.get_recent_history(20)
         if recent_history:
-            history_text = "\n".join(
-                [
-                    f"{h['ended_at'] and time.strftime('%Y-%m-%d %H:%M', time.localtime(h['ended_at'])) or '(in progress)'}: "
-                    f"{h['artist'] or h['file'] or '(unknown)'} - "
-                    f"{h['album'] or '(unknown)'} ({h['title'] or h['file'] or '(unknown)'})"
-                    for h in recent_history[:20]
-                ]
-            )
-            lbl = tk.Label(
-                self._stats_content,
-                text="Recent History\n" + history_text,
-                font=FONTS["status"],
-                fg=COLORS["fg"],
-                bg=COLORS["bg"],
-                justify=tk.LEFT,
-                wraplength=400,
-            )
-            lbl.bind("<ButtonPress-1>", self._on_stats_drag_start)
-            lbl.bind("<B1-Motion>", self._on_stats_drag_move)
-            lbl.pack(pady=SPACING["xs"], anchor=tk.W)
+            items.append({"type": "header", "text": "Recent History"})
+            for h in recent_history[:20]:
+                items.append({"type": "text", "text": self._format_history_row(h)})
 
-        # Export CSV button
-        def _export_csv():
-            try:
-                csv_path = self._stats.export_csv()
-                if csv_path:
-                    tk.Label(
-                        self._stats_content,
-                        text=f"Exported to: {csv_path}",
-                        font=FONTS["status"],
-                        fg=COLORS["warning"],
-                        bg=COLORS["bg"],
-                        justify=tk.LEFT,
-                    ).pack(pady=SPACING["xs"])
-                else:
-                    tk.Label(
-                        self._stats_content,
-                        text="Export failed: check disk space/permissions",
-                        font=FONTS["status"],
-                        fg=COLORS["danger"],
-                        bg=COLORS["bg"],
-                        justify=tk.LEFT,
-                    ).pack(pady=SPACING["xs"])
-            except Exception as e:
-                logger.warning("CSV export failed: %s", e)
+        # Export CSV action row (rendered as a TouchButton via _render_stats_row).
+        items.append({"type": "action", "kind": "export_csv"})
 
-        TouchButton(
-            self._stats_content,
-            text="Export CSV",
-            width=120,
-            command=_export_csv,
-        ).pack(side=tk.TOP, pady=SPACING["sm"])
+        # Render the stats rows into the ScrollList.
+        self._stats_list.set_items(items, self._render_stats_row)
 
     # --- Discover Screen (Slice 3.2) ---
 
