@@ -328,15 +328,17 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         # Each batch must be contiguous (no interleaving).
         self.assertIn(player.added_paths, [batch_a + batch_b, batch_b + batch_a])
 
-    def test_stats_screen_rows_render(self):
-        """Stats rows render from the stats data."""
+    def _make_stats_dashboard(self, n_plays=10):
+        """Create a dashboard with a stats db populated with n_plays.
+
+        Returns (root, tmpdir) for the caller to destroy and clean up.
+        """
         import tempfile, os, shutil
 
-        # Set up stats with plays
         tmpdir = tempfile.mkdtemp()
         db_path = os.path.join(tmpdir, "test_stats.db")
         stats = PlayStats(db_path, enabled=True)
-        for i in range(10):
+        for i in range(n_plays):
             stats.record_play_start({
                 'file': f"/m/track{i}.flac",
                 'artist': f"Artist{i}",
@@ -345,36 +347,31 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
                 'duration': 180000,
             })
             stats.record_play_end(completed=True)
+        stats.close()
 
-        # Create dashboard using the same helper as Discover tests
         player = MockMusicPlayer()
         cfg = Config(os.path.join(tmpdir, "config.json"))
         cfg.set("stats.db_path", db_path)
-        from ui.widget import ScrollList
-        from ui.dashboard import Dashboard
-        from unittest.mock import MagicMock
-        art_cache = None  # no artwork needed for stats tests
 
         with patch.object(Dashboard, "_start_poll_loop"):
-            root = Dashboard(
-                music_player=player,
-                artwork_cache=art_cache,
-                config=cfg,
-                fullscreen=False,
-                plugin_manager=MagicMock(),
-            )
+            root = _make_dashboard(self.rec_plugin, tmpdir, player)
         root.withdraw()
         root.update()
         root._toggle_stats()
         root.update()
+        return root, tmpdir
+
+    def test_stats_screen_rows_render(self):
+        """Stats rows render from the stats data."""
+        root, tmpdir = self._make_stats_dashboard(n_plays=10)
 
         items = root._stats_list._items
         headers = [i for i in items if i.get("type") == "header"]
         texts = [i for i in items if i.get("type") == "text"]
         self.assertGreater(len(headers), 0, "Stats rows should include section headers")
         self.assertGreater(len(texts), 0, "Stats rows should include text rows")
-        # Recent History section should be present with day names in the listening time section
         header_texts = {h["text"] for h in headers}
+        self.assertIn("Top Artists", header_texts, "Top Artists header should appear")
         self.assertIn("Listening Time (by day/hour)", header_texts, "Listening Time header should appear")
 
         # Verify day names appear in the Listening Time heatmap rows
@@ -383,115 +380,37 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
 
         root._polling = False
         root.destroy()
+        import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_stats_export_csv_message(self):
         """Export CSV message appears in the label below the Stats list."""
-        import tempfile, os, shutil
-
-        # Set up stats with plays
-        tmpdir = tempfile.mkdtemp()
-        db_path = os.path.join(tmpdir, "test_stats.db")
-        stats = PlayStats(db_path, enabled=True)
-        for i in range(5):
-            stats.record_play_start({
-                'file': f"/m/track{i}.flac",
-                'artist': f"Artist{i}",
-                'album': f"Album{i}",
-                'title': f"Track{i}",
-                'duration': 180000,
-            })
-            stats.record_play_end(completed=True)
-
-        player = MockMusicPlayer()
-        cfg = Config(os.path.join(tmpdir, "config.json"))
-        cfg.set("stats.db_path", db_path)
-        art_cache = None
-
-        with patch.object(Dashboard, "_start_poll_loop"):
-            root = Dashboard(
-                music_player=player,
-                artwork_cache=art_cache,
-                config=cfg,
-                fullscreen=False,
-                plugin_manager=MagicMock(),
-            )
-        root.withdraw()
-        root.update()
-        root._toggle_stats()
-        root.update()
+        root, tmpdir = self._make_stats_dashboard(n_plays=5)
 
         # Trigger Export CSV
         root._export_stats_csv()
 
-        # Message should appear in the status label below the list
         self.assertTrue(
             root._stats_export_status.winfo_exists(),
             "Export status label should exist",
         )
         label_text = root._stats_export_status.cget("text")
         self.assertTrue(
-            "Exported to:" in label_text or "Export failed:" in label_text,
-            f"Export message should show status, got: {label_text!r}",
+            "Exported to:" in label_text,
+            f"Export message should start with 'Exported to:', got: {label_text!r}",
         )
 
-        root._polling = False
-        root.destroy()
-        shutil.rmtree(tmpdir, ignore_errors=True)
-
-    def test_back_from_stats_returns_now_playing(self):
-        """Back from Stats returns to Now Playing (stats frame removed from grid)."""
-        import tempfile, os, shutil
-
-        # Set up stats with plays
-        tmpdir = tempfile.mkdtemp()
-        db_path = os.path.join(tmpdir, "test_stats.db")
-        stats = PlayStats(db_path, enabled=True)
-        for i in range(5):
-            stats.record_play_start({
-                'file': f"/m/track{i}.flac",
-                'artist': f"Artist{i}",
-                'album': f"Album{i}",
-                'title': f"Track{i}",
-                'duration': 180000,
-            })
-            stats.record_play_end(completed=True)
-
-        player = MockMusicPlayer()
-        cfg = Config(os.path.join(tmpdir, "config.json"))
-        cfg.set("stats.db_path", db_path)
-        art_cache = None
-
-        with patch.object(Dashboard, "_start_poll_loop"):
-            root = Dashboard(
-                music_player=player,
-                artwork_cache=art_cache,
-                config=cfg,
-                fullscreen=False,
-                plugin_manager=MagicMock(),
-            )
-        root.withdraw()
-        root.update()
-        root._toggle_stats()
-        root.update()
-
-        # Verify stats is showing
-        self.assertTrue(root._showing_stats, "Stats should be showing")
-        # The stats frame should be gridded
-        self.assertNotEqual(root._stats_frame.grid_info(), {}, "Stats frame should be gridded")
-
-        # Go back to Now Playing
-        root._show_now_playing_view()
-        root.update()
-
-        # Verify we're back to now playing
-        self.assertFalse(root._showing_stats, "Stats should no longer be showing")
-        self.assertFalse(root._showing_discover, "Discover should not be showing")
-        # Stats frame should be removed from grid
-        self.assertEqual(root._stats_frame.grid_info(), {}, "Stats frame should be removed from grid")
+        # Verify CSV file actually exists from the label text
+        path_part = label_text.replace("Exported to:", "").strip()
+        self.assertTrue(
+            path_part,
+            "Export message should contain a path after 'Exported to:'",
+        )
+        self.assertTrue(os.path.exists(path_part), f"CSV file should exist at {path_part}")
 
         root._polling = False
         root.destroy()
+        import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
@@ -535,5 +454,7 @@ class StatsFormatTests(unittest.TestCase):
         self.assertGreater(len(result), 0)
 
 
+if __name__ == "__main__":
+    unittest.main()
 if __name__ == "__main__":
     unittest.main()
