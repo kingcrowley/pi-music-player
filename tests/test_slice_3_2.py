@@ -379,7 +379,6 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
 
         root._polling = False
         root.destroy()
-        import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_stats_export_csv_message(self):
@@ -409,7 +408,6 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
 
         root._polling = False
         root.destroy()
-        import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
