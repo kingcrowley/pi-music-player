@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.config import Config
 from core.artwork import ArtworkCache
+from core.stats import PlayStats
 from plugins.recommendations.recommendations import MusicPlayerPlugin as RecEngine
 from ui.dashboard import Dashboard, DISCOVER_ROW_LIMIT, DISCOVER_SECTION_LIMIT
 
@@ -326,6 +327,128 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         self.assertEqual(errors, [])
         # Each batch must be contiguous (no interleaving).
         self.assertIn(player.added_paths, [batch_a + batch_b, batch_b + batch_a])
+
+    def _make_stats_dashboard(self, n_plays=10):
+        """Create a dashboard whose stats db is populated with n_plays.
+
+        Populates ``tmpdir/test_stats.db`` (the same file ``_make_dashboard``
+        points the dashboard's config at), then builds the dashboard and opens
+        the Stats screen. Returns (root, tmpdir) for the caller to clean up.
+        """
+        tmpdir = tempfile.mkdtemp()
+        db_path = os.path.join(tmpdir, "test_stats.db")
+        stats = PlayStats(db_path, enabled=True)
+        for i in range(n_plays):
+            stats.record_play_start({
+                'file': f"/m/track{i}.flac",
+                'artist': f"Artist{i}",
+                'album': f"Album{i}",
+                'title': f"Track{i}",
+                'duration': 180000,
+            })
+            stats.record_play_end(completed=True)
+        stats.close()
+
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, tmpdir, player)
+        root._toggle_stats()
+        root.update()
+        return root, tmpdir
+
+    def test_stats_screen_rows_render(self):
+        """Stats rows render from the stats data."""
+        root, tmpdir = self._make_stats_dashboard(n_plays=10)
+
+        items = root._stats_list._items
+        headers = [i for i in items if i.get("type") == "header"]
+        texts = [i for i in items if i.get("type") == "text"]
+        self.assertGreater(len(headers), 0, "Stats rows should include section headers")
+        self.assertGreater(len(texts), 0, "Stats rows should include text rows")
+        header_texts = {h["text"] for h in headers}
+        self.assertIn("Top Artists", header_texts, "Top Artists header should appear")
+        self.assertIn("Listening Time (by day/hour)", header_texts, "Listening Time header should appear")
+        self.assertIn("Recent History", header_texts, "Recent History header should appear")
+
+        # Verify day names appear in the Listening Time heatmap rows
+        day_rows = [t["text"] for t in texts if any(day + ":" in t["text"] for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))]
+        self.assertGreater(len(day_rows), 0, "Listening Time rows should have day names")
+
+        # Verify Recent History rows exist (timestamped entries, one per play)
+        history_rows = [t["text"] for t in texts if t["text"][:4].isdigit() and "-" in t["text"][:10]]
+        self.assertGreater(len(history_rows), 0, "Recent History rows should have timestamped entries")
+
+        root._polling = False
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_stats_export_csv_message(self):
+        """Export CSV message appears in the label below the Stats list."""
+        root, tmpdir = self._make_stats_dashboard(n_plays=5)
+
+        # Trigger Export CSV
+        root._export_stats_csv()
+
+        self.assertTrue(
+            root._stats_export_status.winfo_exists(),
+            "Export status label should exist",
+        )
+        label_text = root._stats_export_status.cget("text")
+        self.assertTrue(
+            "Exported to:" in label_text,
+            f"Export message should start with 'Exported to:', got: {label_text!r}",
+        )
+
+        # Verify CSV file actually exists from the label text
+        path_part = label_text.replace("Exported to:", "").strip()
+        self.assertTrue(
+            path_part,
+            "Export message should contain a path after 'Exported to:'",
+        )
+        self.assertTrue(os.path.exists(path_part), f"CSV file should exist at {path_part}")
+
+        root._polling = False
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class StatsFormatTests(unittest.TestCase):
+    """Test the _format_history_row helper directly."""
+
+    def test_format_history_row_completed(self):
+        """_format_history_row formats a completed play with a timestamp."""
+        from ui.dashboard import Dashboard
+        h = {
+            "ended_at": 1733088000,  # 2024-12-01 00:00:00 UTC
+            "artist": "The Beatles",
+            "album": "Abbey Road",
+            "title": "Here Comes the Sun",
+        }
+        result = Dashboard._format_history_row(None, h)
+        self.assertIn("2024-", result, f"Should include date, got: {result!r}")
+        self.assertIn("The Beatles", result, f"Should include artist, got: {result!r}")
+        self.assertIn("Abbey Road", result, f"Should include album, got: {result!r}")
+        self.assertIn("Here Comes the Sun", result, f"Should include title, got: {result!r}")
+
+    def test_format_history_row_in_progress(self):
+        """_format_history_row formats an in-progress play as '(in progress)'."""
+        from ui.dashboard import Dashboard
+        h = {
+            "ended_at": None,
+            "artist": "Radiohead",
+            "album": "OK Computer",
+            "title": "Paranoid Android",
+        }
+        result = Dashboard._format_history_row(None, h)
+        self.assertIn("(in progress)", result, f"Should say in progress, got: {result!r}")
+        self.assertIn("Radiohead", result, f"Should include artist, got: {result!r}")
+
+    def test_format_history_row_missing_fields(self):
+        """_format_history_row handles missing fields gracefully."""
+        from ui.dashboard import Dashboard
+        h = {"ended_at": 0, "artist": "", "album": "", "title": ""}
+        result = Dashboard._format_history_row(None, h)
+        self.assertIsInstance(result, str)
+        self.assertGreater(len(result), 0)
 
 
 if __name__ == "__main__":
