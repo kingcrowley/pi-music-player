@@ -329,12 +329,12 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         self.assertIn(player.added_paths, [batch_a + batch_b, batch_b + batch_a])
 
     def _make_stats_dashboard(self, n_plays=10):
-        """Create a dashboard with a stats db populated with n_plays.
+        """Create a dashboard whose stats db is populated with n_plays.
 
-        Returns (root, tmpdir) for the caller to destroy and clean up.
+        Populates ``tmpdir/test_stats.db`` (the same file ``_make_dashboard``
+        points the dashboard's config at), then builds the dashboard and opens
+        the Stats screen. Returns (root, tmpdir) for the caller to clean up.
         """
-        import tempfile, os, shutil
-
         tmpdir = tempfile.mkdtemp()
         db_path = os.path.join(tmpdir, "test_stats.db")
         stats = PlayStats(db_path, enabled=True)
@@ -350,13 +350,7 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         stats.close()
 
         player = MockMusicPlayer()
-        cfg = Config(os.path.join(tmpdir, "config.json"))
-        cfg.set("stats.db_path", db_path)
-
-        with patch.object(Dashboard, "_start_poll_loop"):
-            root = _make_dashboard(self.rec_plugin, tmpdir, player)
-        root.withdraw()
-        root.update()
+        root = _make_dashboard(self.rec_plugin, tmpdir, player)
         root._toggle_stats()
         root.update()
         return root, tmpdir
@@ -373,10 +367,15 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         header_texts = {h["text"] for h in headers}
         self.assertIn("Top Artists", header_texts, "Top Artists header should appear")
         self.assertIn("Listening Time (by day/hour)", header_texts, "Listening Time header should appear")
+        self.assertIn("Recent History", header_texts, "Recent History header should appear")
 
         # Verify day names appear in the Listening Time heatmap rows
         day_rows = [t["text"] for t in texts if any(day + ":" in t["text"] for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))]
         self.assertGreater(len(day_rows), 0, "Listening Time rows should have day names")
+
+        # Verify Recent History rows exist (timestamped entries, one per play)
+        history_rows = [t["text"] for t in texts if t["text"][:4].isdigit() and "-" in t["text"][:10]]
+        self.assertGreater(len(history_rows), 0, "Recent History rows should have timestamped entries")
 
         root._polling = False
         root.destroy()
@@ -454,7 +453,5 @@ class StatsFormatTests(unittest.TestCase):
         self.assertGreater(len(result), 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
 if __name__ == "__main__":
     unittest.main()
