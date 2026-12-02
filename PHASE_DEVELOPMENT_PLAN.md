@@ -938,11 +938,11 @@ testable in isolation.
 - *Moved to Slice 3.2:* long press on Play/Pause to show the queue. That needs a new screen, and the queue is Slice 3.2's subject. This slice delivers long-press recognition and its tests, and the button suppression above, so 3.2 can use it safely.
 
 ### Documentation Deliverables
-- [ ] Rewrite `docs/usage/touch-gestures.md` to match what is built.
+- [x] Rewrite `docs/usage/touch-gestures.md` to match what is built.
   - Tkinter receives touch as single-pointer mouse events, so remove the multi-touch claims and the "swipe intensity" and edge-swipe sections.
   - Remove the settings at `:248–253`. None of them exist in `core/config.py`.
   - Keep tap, long press, drag scrolling with momentum, and left/right swipe. Mark anything still planned as *Planned*.
-- [ ] New `docs/development/ui-widgets.md`, explaining how new screens use `ScrollList` and `bind_gestures`, including the `exclude` rule for widgets that handle their own presses.
+- [x] New `docs/development/ui-widgets.md`, explaining how new screens use `ScrollList` and `bind_gestures`, including the `exclude` rule for widgets that handle their own presses.
 - [ ] `docs/development/testing.md` — add `tests/test_slice_3_1a.py` to the Test Layout table.
 
 ### Test Plan

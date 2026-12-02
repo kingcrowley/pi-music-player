@@ -185,20 +185,30 @@ class Dashboard(tk.Tk):
         """Build the main UI layout."""
         # Configure grid weights
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(0, weight=3)  # album art area
-        self.grid_rowconfigure(1, weight=0)  # track info
-        self.grid_rowconfigure(2, weight=0)  # progress bar
-        self.grid_rowconfigure(3, weight=0)  # time + volume
-        self.grid_rowconfigure(4, weight=0)  # playback controls
-        self.grid_rowconfigure(5, weight=0)  # status
-        self.grid_rowconfigure(6, weight=0)  # stats (hidden by default)
+        self.grid_rowconfigure(0, weight=1)  # now-playing content frame
+        self.grid_rowconfigure(6, weight=0)  # stats/discover frame (hidden by default)
+
+        # Now-playing content frame: holds album art, track info, progress bar,
+        # time/volume, playback controls, and status. Swipe navigation binds here
+        # (with ProgressBar and VolumeSlider excluded) so that a swipe starting on
+        # those widgets keeps their own press handling. Binding to the root window
+        # would let every widget's event bubble up to it, defeating the exclude list.
+        self._now_playing_frame = tk.Frame(self, bg=COLORS["bg"])
+        self._now_playing_frame.grid(row=0, column=0, sticky="nsew")
+        self._now_playing_frame.grid_columnconfigure(0, weight=1)
+        self._now_playing_frame.grid_rowconfigure(0, weight=3)  # album art area
+        self._now_playing_frame.grid_rowconfigure(1, weight=0)  # track info
+        self._now_playing_frame.grid_rowconfigure(2, weight=0)  # progress bar
+        self._now_playing_frame.grid_rowconfigure(3, weight=0)  # time + volume
+        self._now_playing_frame.grid_rowconfigure(4, weight=0)  # playback controls
+        self._now_playing_frame.grid_rowconfigure(5, weight=0)  # status
 
         # Row 0: Album Art (center)
-        self.album_art = AlbumArtLabel(self, size=300)
+        self.album_art = AlbumArtLabel(self._now_playing_frame, size=300)
         self.album_art.grid(row=0, column=0, pady=(SPACING["xl"], SPACING["md"]))
 
         # Row 1: Track Info
-        self.info_frame = tk.Frame(self, bg=COLORS["bg"])
+        self.info_frame = tk.Frame(self._now_playing_frame, bg=COLORS["bg"])
         self.info_frame.grid(row=1, column=0, pady=SPACING["sm"])
         self.info_frame.grid_columnconfigure(0, weight=1)
 
@@ -233,12 +243,12 @@ class Dashboard(tk.Tk):
         self.album_label.pack(pady=SPACING["xs"])
 
         # Row 2: Progress Bar
-        self.progress_bar = ProgressBar(self, width=600, height=24)
+        self.progress_bar = ProgressBar(self._now_playing_frame, width=600, height=24)
         self.progress_bar.grid(row=2, column=0, pady=SPACING["md"])
         self.progress_bar.set_seek_callback(self._on_seek)
 
         # Row 3: Time + Volume
-        self.time_volume_frame = tk.Frame(self, bg=COLORS["bg"])
+        self.time_volume_frame = tk.Frame(self._now_playing_frame, bg=COLORS["bg"])
         self.time_volume_frame.grid(row=3, column=0, pady=SPACING["sm"])
         self.time_volume_frame.grid_columnconfigure(1, weight=1)
 
@@ -270,7 +280,7 @@ class Dashboard(tk.Tk):
         self.duration_label.grid(row=0, column=2, padx=SPACING["md"])
 
         # Row 4: Playback Controls
-        self.controls_frame = tk.Frame(self, bg=COLORS["bg"])
+        self.controls_frame = tk.Frame(self._now_playing_frame, bg=COLORS["bg"])
         self.controls_frame.grid(row=4, column=0, pady=SPACING["lg"])
 
         self.prev_button = TouchButton(
@@ -324,7 +334,7 @@ class Dashboard(tk.Tk):
             self.discover_button.pack_forget()
 
         # Row 5: Status Label
-        self.status_label = StatusLabel(self, text="Connecting…")
+        self.status_label = StatusLabel(self._now_playing_frame, text="Connecting…")
         self.status_label.grid(row=5, column=0, pady=SPACING["md"])
 
         # Row 6: Statistics frame (hidden by default)
@@ -334,15 +344,18 @@ class Dashboard(tk.Tk):
         self._discover_frame = None
         self._discover_content = None
 
-        # Swipe navigation on the Now Playing content (Slice 3.1a Phase C).
-        # bind_gestures binds the gesture recognizer on the dashboard widget and
-        # all its descendants (X11 implicit grab delivers motion/release to the
-        # pressed widget, so binding only the root would miss presses on children).
-        # Excluded: ProgressBar (see exclude contract) and VolumeSlider — a swipe
-        # starting on the volume slider would change screens while you adjust the
-        # volume, so both must keep their own press handling.
+        # Swipe navigation on the Now Playing content frame (Slice 3.1a Phase C).
+        # bind_gestures binds the gesture recognizer on the content frame and all
+        # its descendants (X11 implicit grab delivers motion/release to the pressed
+        # widget, so binding only the root would miss presses on children). It is
+        # deliberately NOT bound on the root window (self): events on any widget
+        # bubble up to the root, so a root binding would see every press in the
+        # app and the exclude list would not stop them.
+        # Excluded: ProgressBar (seeks on <Button-1>) and VolumeSlider (changes
+        # volume on <Button-1>) — a swipe starting on either must keep its own
+        # press handling and must not navigate between screens.
         bind_gestures(
-            self,
+            self._now_playing_frame,
             self._recognizer,
             self._on_now_playing_gesture,
             exclude=(self.progress_bar, self.volume_slider),
@@ -511,15 +524,20 @@ class Dashboard(tk.Tk):
         Args:
             target: "stats", "discover", or "now_playing" — the one to keep showing.
         """
-        # Hide now-playing widgets
-        self.album_art.grid_remove()
-        self.info_frame.grid_remove()
-        self.progress_bar.grid_remove()
-        self.time_volume_frame.grid_remove()
-        self.controls_frame.grid_remove()
-        self.status_label.grid_remove()
-        self.stats_button.set_text("📊")
-        self.discover_button.set_text("🔍")
+        # Hide now-playing content frame
+        if target == "stats":
+            self._now_playing_frame.grid_remove()
+            self.stats_button.set_text("📊")
+            self.discover_button.set_text("🔍")
+        elif target == "discover":
+            self._now_playing_frame.grid_remove()
+            self.stats_button.set_text("📊")
+            self.discover_button.set_text("← Back")
+        elif target == "now_playing":
+            self._now_playing_frame.grid_remove()
+            self.stats_button.set_text("📊")
+            self.discover_button.set_text("🔍")
+
         # Hide stats frame
         if self._stats_frame is not None:
             self._stats_frame.grid_remove()
@@ -564,13 +582,8 @@ class Dashboard(tk.Tk):
             self._showing_discover = False
             self.stats_button.set_text("📊")
             self.discover_button.set_text("🔍")
-            # Show now-playing widgets
-            self.album_art.grid()
-            self.info_frame.grid()
-            self.progress_bar.grid()
-            self.time_volume_frame.grid()
-            self.controls_frame.grid()
-            self.status_label.grid()
+            # Show now-playing content frame
+            self._now_playing_frame.grid()
 
     def _on_swipe(self, direction: str, velocity: float, source=None) -> None:
         """Navigate between screens on a horizontal swipe.

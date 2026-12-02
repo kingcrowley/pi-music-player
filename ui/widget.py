@@ -7,6 +7,8 @@ press visual feedback, and keyboard navigation support.
 import tkinter as tk
 from typing import Callable, Optional
 
+import time
+
 from ui.styles import COLORS, FONTS, SPACING, TOUCH_TARGET_SIZE, GESTURE
 from ui.gestures import GestureRecognizer, bind_gestures, momentum_step
 
@@ -550,6 +552,7 @@ class ScrollList(tk.Frame):
         # Convert px/s to px/frame: speed * (frame_ms / 1000)
         self._mom_speed = speed_px_s * (GESTURE["frame_ms"] / 1000.0)
         self._carry = 0.0
+        self._mom_ticks = []
         self._mom_job = self.after(GESTURE["frame_ms"], self._momentum_tick)
 
     def _momentum_tick(self):
@@ -557,7 +560,18 @@ class ScrollList(tk.Frame):
             # Stop when below 0.5 px/frame
             self._mom_speed = 0.0
             self._mom_job = None
+            # Log frame-timing stats
+            if len(self._mom_ticks) > 1:
+                intervals = [self._mom_ticks[i+1] - self._mom_ticks[i]
+                             for i in range(len(self._mom_ticks)-1)]
+                med = sorted(intervals)[len(intervals)//2]
+                p95 = sorted(intervals)[int(0.95*len(intervals))]
+                print(f"[momentum-timing] flick: n={len(intervals)} intervals, "
+                      f"median={med:.1f}ms, p95={p95:.1f}ms, "
+                      f"min={min(intervals):.1f}ms, max={max(intervals):.1f}ms")
+                self._mom_ticks = []
             return
+        self._mom_ticks.append(time.monotonic())
         # Apply friction (GESTURE["friction"] ≈ 0.90)
         self._mom_speed = momentum_step(self._mom_speed)
         # Convert to scroll units: one scroll unit = 1 pixel
@@ -579,6 +593,7 @@ class ScrollList(tk.Frame):
             elif at_bottom:
                 self._canvas.yview_moveto(1.0)
             return
+        self._mom_ticks.append(time.monotonic())
         self._mom_job = self.after(GESTURE["frame_ms"], self._momentum_tick)
 
 

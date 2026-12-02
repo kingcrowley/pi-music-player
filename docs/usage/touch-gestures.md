@@ -74,8 +74,8 @@ retreating back through the same chain.
 |--------|---------|--------|
 | Now Playing | Swipe left | Open Stats |
 | Stats | Swipe left | Open Discover |
-| Stats / Discover | Swipe right | Return to Now Playing |
-| Discover | Swipe right | Return to Stats (or Now Playing) |
+| Stats | Swipe right | Return to Now Playing |
+| Discover | Swipe right | Return to Stats |
 
 Navigation methods:
 
@@ -83,7 +83,8 @@ Navigation methods:
 |--------|--------|
 | **Swipe left** (Now Playing) | Opens Stats |
 | **Swipe left** (Stats) | Opens Discover |
-| **Swipe right** (Discover / Stats) | Returns to previous screen |
+| **Swipe right** (Stats) | Returns to Now Playing |
+| **Swipe right** (Discover) | Returns to Stats |
 | **🔍 Discover button** (Now Playing) | Opens Discover screen |
 | **← Back button** (Discover / Stats) | Returns to Now Playing |
 
@@ -122,7 +123,8 @@ Use `ui.gestures.bind_gestures(widget, recognizer, on_event, exclude=())` to
 connect a `GestureRecognizer` to a Tk widget and all its descendants:
 
 - `exclude` skips a widget and its descendants. Always exclude the
-  `ProgressBar` (it seeks on `<Button-1>`).
+  `ProgressBar` (it seeks on `<Button-1>`) and `VolumeSlider` (it changes
+  volume on `<Button-1>`).
 - Never bind on the root window or the `all` bindtag.
 - On a drag or long press, the pressed `TouchButton`/`TouchWidget` has its
   pressed state cleared so its command does **not** fire at the end of a drag
