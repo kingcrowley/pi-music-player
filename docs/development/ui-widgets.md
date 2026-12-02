@@ -69,15 +69,17 @@ def on_event(name, *args, source=None):
         direction, velocity = args
         ...
 
-bind_gestures(content_frame, recognizer, on_event, exclude=(progress_bar,))
+bind_gestures(content_frame, recognizer, on_event,
+              exclude=(progress_bar, volume_slider))
 ```
 
 ### The `exclude` rule
 
 `exclude` lists widgets (and their descendants) that must keep their own press
-handling. **Always exclude the `ProgressBar`** — it seeks on `<Button-1>` and
-must not be interpreted as a swipe/drag. Exclude any widget that handles presses
-itself and must not be overridden by gesture recognition.
+handling. **Always exclude the `ProgressBar` and `VolumeSlider`** — the progress
+bar seeks on `<Button-1>` and the volume slider changes volume on `<Button-1>`;
+neither must be interpreted as a swipe/drag. Exclude any widget that handles
+presses itself and must not be overridden by gesture recognition.
 
 ### What the adapter does
 
@@ -111,6 +113,6 @@ contract and thresholds.
 2. For scrolling lists, use `ScrollList`.
 3. For swipe navigation, call `bind_gestures` on the screen's content frame,
    passing `exclude` for any widget that handles its own presses (the
-   `ProgressBar` on Now Playing).
+   `ProgressBar` and `VolumeSlider` on Now Playing).
 4. Route `swipe` events to a navigation callback. Keep a visible button for
    every action so gestures are never the only way to do something.

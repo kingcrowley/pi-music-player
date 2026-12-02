@@ -451,5 +451,161 @@ class StatsFormatTests(unittest.TestCase):
         self.assertGreater(len(result), 0)
 
 
+class SwipeNavigationTestCase(unittest.TestCase):
+    """Swipe navigation tests (Slice 3.1a Phase C).
+
+    - Swipe left on Now Playing -> Stats
+    - Swipe left on Stats -> Discover
+    - Swipe right on Discover -> Stats
+    - Swipe right on Stats -> Now Playing
+    - Drag on ProgressBar does NOT navigate (excluded)
+    - Drag on VolumeSlider does NOT navigate (excluded)
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.db_path = os.path.join(self.tmpdir, "test.db")
+        self.rec_plugin = _make_rec_plugin(self.db_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _make_dashboard(self):
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        return root
+
+    def test_swipe_left_now_playing_to_stats(self):
+        """Swipe left on Now Playing switches to Stats."""
+        root = self._make_dashboard()
+        self.assertFalse(root._showing_stats, "Start on Now Playing")
+        self.assertFalse(root._showing_discover)
+
+        # Simulate left swipe on Now Playing (x decreasing = left)
+        root.event_generate("<ButtonPress-1>", x=300, y=200)
+        root.update()
+        root.event_generate("<B1-Motion>", x=150, y=200)
+        root.update()
+        root.event_generate("<ButtonRelease-1>", x=150, y=200)
+        root.update()
+
+        self.assertTrue(root._showing_stats, "Should have switched to Stats")
+        self.assertFalse(root._showing_discover)
+        self.assertEqual(root._stats_frame.winfo_manager(), "grid")
+
+        root._polling = False
+        root.destroy()
+
+    def test_swipe_left_stats_to_discover(self):
+        """Swipe left on Stats switches to Discover."""
+        root = self._make_dashboard()
+        root._show_screen("stats")
+        root.update()
+        self.assertTrue(root._showing_stats, "Should be on Stats")
+
+        # Simulate left swipe on Stats list (x decreasing = left)
+        root.event_generate("<ButtonPress-1>", x=300, y=300)
+        root.update()
+        root.event_generate("<B1-Motion>", x=150, y=300)
+        root.update()
+        root.event_generate("<ButtonRelease-1>", x=150, y=300)
+        root.update()
+
+        self.assertFalse(root._showing_stats, "Should have left Stats")
+        self.assertTrue(root._showing_discover, "Should be on Discover")
+        self.assertEqual(root._discover_frame.winfo_manager(), "grid")
+
+        root._polling = False
+        root.destroy()
+
+    def test_swipe_right_discover_to_stats(self):
+        """Swipe right on Discover switches to Stats."""
+        root = self._make_dashboard()
+        root._show_screen("discover")
+        root.update()
+        self.assertTrue(root._showing_discover, "Should be on Discover")
+
+        # Simulate right swipe (x increasing = right)
+        root.event_generate("<ButtonPress-1>", x=100, y=300)
+        root.update()
+        root.event_generate("<B1-Motion>", x=250, y=300)
+        root.update()
+        root.event_generate("<ButtonRelease-1>", x=250, y=300)
+        root.update()
+
+        self.assertTrue(root._showing_stats, "Should be back on Stats")
+        self.assertFalse(root._showing_discover)
+        self.assertEqual(root._stats_frame.winfo_manager(), "grid")
+
+        root._polling = False
+        root.destroy()
+
+    def test_swipe_right_stats_to_now_playing(self):
+        """Swipe right on Stats switches to Now Playing."""
+        root = self._make_dashboard()
+        root._show_screen("stats")
+        root.update()
+        self.assertTrue(root._showing_stats, "Should be on Stats")
+
+        # Simulate right swipe
+        root.event_generate("<ButtonPress-1>", x=100, y=200)
+        root.update()
+        root.event_generate("<B1-Motion>", x=250, y=200)
+        root.update()
+        root.event_generate("<ButtonRelease-1>", x=250, y=200)
+        root.update()
+
+        self.assertFalse(root._showing_stats, "Should be back on Now Playing")
+        self.assertFalse(root._showing_discover)
+        self.assertEqual(root.album_art.winfo_manager(), "grid")
+
+        root._polling = False
+        root.destroy()
+
+    def test_drag_on_progress_bar_excluded(self):
+        """Drag starting on ProgressBar does not navigate (excluded widget)."""
+        root = self._make_dashboard()
+        self.assertFalse(root._showing_stats, "Start on Now Playing")
+
+        # Simulate drag on ProgressBar itself (excluded from gestures).
+        # Events go to the widget under the pointer; the ProgressBar is excluded
+        # so its own <Button-1> (seek) fires but no gesture recognizer.
+        pb = root.progress_bar
+        pb.event_generate("<ButtonPress-1>", x=300, y=10)
+        root.update()
+        pb.event_generate("<B1-Motion>", x=150, y=10)
+        root.update()
+        pb.event_generate("<ButtonRelease-1>", x=150, y=10)
+        root.update()
+
+        # Should still be on Now Playing (ProgressBar excluded)
+        self.assertFalse(root._showing_stats, "ProgressBar excluded, should not navigate")
+        self.assertFalse(root._showing_discover)
+
+        root._polling = False
+        root.destroy()
+
+    def test_drag_on_volume_slider_excluded(self):
+        """Drag starting on VolumeSlider does not navigate (excluded widget)."""
+        root = self._make_dashboard()
+        self.assertFalse(root._showing_stats, "Start on Now Playing")
+
+        # VolumeSlider itself is excluded from gestures.
+        vs = root.volume_slider
+        vs.event_generate("<ButtonPress-1>", x=150, y=12)
+        root.update()
+        vs.event_generate("<B1-Motion>", x=200, y=12)
+        root.update()
+        vs.event_generate("<ButtonRelease-1>", x=200, y=12)
+        root.update()
+
+        # Should still be on Now Playing (VolumeSlider excluded)
+        self.assertFalse(root._showing_stats, "VolumeSlider excluded, should not navigate")
+        self.assertFalse(root._showing_discover)
+
+        root._polling = False
+        root.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from ui.widget import (
     StatusLabel,
     ScrollList,
 )
+from ui.gestures import GestureRecognizer, bind_gestures
 
 
 def _get_mpd_music_dir(config: Config) -> str:
@@ -134,6 +135,11 @@ class Dashboard(tk.Tk):
         # Serializes Discover queue-appended batches so two quick taps do not
         # interleave their tracks in the MPD queue.
         self._queue_lock = threading.Lock()
+
+        # Gesture recognizer for swipe navigation on Now Playing (Slice 3.1a
+        # Phase C). width_fn is read at release time so a resized window is
+        # handled; tests pass a constant, the adapter passes winfo_width.
+        self._recognizer = GestureRecognizer(width_fn=lambda: self.winfo_width())
 
         # Resolve the recommendation engine plugin (Slice 3.2 Discover screen).
         # It exposes the "recommendations" capability; without it the Discover
@@ -328,6 +334,20 @@ class Dashboard(tk.Tk):
         self._discover_frame = None
         self._discover_content = None
 
+        # Swipe navigation on the Now Playing content (Slice 3.1a Phase C).
+        # bind_gestures binds the gesture recognizer on the dashboard widget and
+        # all its descendants (X11 implicit grab delivers motion/release to the
+        # pressed widget, so binding only the root would miss presses on children).
+        # Excluded: ProgressBar (see exclude contract) and VolumeSlider — a swipe
+        # starting on the volume slider would change screens while you adjust the
+        # volume, so both must keep their own press handling.
+        bind_gestures(
+            self,
+            self._recognizer,
+            self._on_now_playing_gesture,
+            exclude=(self.progress_bar, self.volume_slider),
+        )
+
     # --- Event Handlers ---
 
     def _on_play_pause(self) -> None:
@@ -470,22 +490,20 @@ class Dashboard(tk.Tk):
         # Don't open an empty Stats screen when statistics are disabled
         if self._stats is None or not self._stats.enabled:
             return
-        self._showing_stats = not self._showing_stats
         if self._showing_stats:
-            self._show_stats_view()
+            self._show_screen("now_playing")
         else:
-            self._show_now_playing_view()
+            self._show_screen("stats")
 
     def _toggle_discover(self) -> None:
         """Toggle between now-playing view and discover screen."""
         # Don't open Discover when recommendation engine is unavailable
         if self._discover is None:
             return
-        self._showing_discover = not self._showing_discover
         if self._showing_discover:
-            self._show_discover_view()
+            self._show_screen("now_playing")
         else:
-            self._show_now_playing_view()
+            self._show_screen("discover")
 
     def _hide_all_screens_except(self, target: str) -> None:
         """Hide now-playing widgets, stats frame, and discover frame.
@@ -509,40 +527,94 @@ class Dashboard(tk.Tk):
         if self._discover_frame is not None:
             self._discover_frame.grid_remove()
 
+    def _show_screen(self, target: str) -> None:
+        """Switch to one screen: "now_playing", "stats", or "discover".
+
+        The three screens share the root grid layout; only the target screen is
+        gridded at a time. Now-playing widgets occupy rows 0-5, stats/discover
+        frames occupy row 6.
+        """
+        if target == "stats":
+            if self._stats is None or not self._stats.enabled:
+                return
+            self._hide_all_screens_except("stats")
+            self._showing_stats = True
+            self._showing_discover = False
+            self.stats_button.set_text("← Back")
+            if self._stats_frame is None:
+                self._create_stats_frame()
+            else:
+                self._stats_frame.grid()
+            self._refresh_stats_content()
+        elif target == "discover":
+            if self._discover is None:
+                return
+            self._hide_all_screens_except("discover")
+            self._showing_discover = True
+            self._showing_stats = False
+            self.discover_button.set_text("← Back")
+            if self._discover_frame is None:
+                self._create_discover_frame()
+            else:
+                self._discover_frame.grid()
+            self._refresh_discover_content()
+        else:  # "now_playing"
+            self._hide_all_screens_except("now_playing")
+            self._showing_stats = False
+            self._showing_discover = False
+            self.stats_button.set_text("📊")
+            self.discover_button.set_text("🔍")
+            # Show now-playing widgets
+            self.album_art.grid()
+            self.info_frame.grid()
+            self.progress_bar.grid()
+            self.time_volume_frame.grid()
+            self.controls_frame.grid()
+            self.status_label.grid()
+
+    def _on_swipe(self, direction: str, velocity: float, source=None) -> None:
+        """Navigate between screens on a horizontal swipe.
+
+        left  -> advance (Now Playing -> Stats -> Discover)
+        right -> retreat (Discover -> Stats -> Now Playing)
+        """
+        if direction == "left":
+            if self._showing_discover:
+                return  # already on the last screen
+            if self._showing_stats:
+                self._show_screen("discover")
+            else:
+                self._show_screen("stats")
+        elif direction == "right":
+            if self._showing_discover:
+                self._show_screen("stats")
+            elif self._showing_stats:
+                self._show_screen("now_playing")
+            # else: already on now playing, nothing to retreat to
+
+    def _on_now_playing_gesture(self, name: str, *args, source=None) -> None:
+        """Gesture handler for the Now Playing content frame.
+
+        Only swipes are meaningful here (advance/retreat between screens). Press,
+        drag and tap on now-playing widgets are handled by the widgets themselves.
+        """
+        if name == "swipe":
+            direction, velocity = args
+            self._on_swipe(direction, velocity)
+
+    # -- Backward-compatible wrappers (tests still reference these) --
+
     def _show_stats_view(self) -> None:
-        """Show stats view, hide now-playing widgets."""
-        self._hide_all_screens_except("stats")
-        self._showing_stats = True
-        self._showing_discover = False
-
-        # Create stats frame if needed
-        if self._stats_frame is None:
-            self._create_stats_frame()
-        else:
-            self._stats_frame.grid()
-
-        self._refresh_stats_content()
+        """Show stats view, hide now-playing widgets (delegates to _show_screen)."""
+        self._show_screen("stats")
 
     def _show_now_playing_view(self) -> None:
-        """Show now-playing widgets, hide stats and discover."""
-        self._showing_stats = False
-        self._showing_discover = False
+        """Show now-playing widgets, hide stats and discover (delegates to _show_screen)."""
+        self._show_screen("now_playing")
 
-        # Hide stats frame and discover frame if they are gridded.
-        if self._stats_frame is not None:
-            self._stats_frame.grid_remove()
-        if getattr(self, "_discover_frame", None) is not None:
-            self._discover_frame.grid_remove()
-
-        # Show now-playing widgets
-        self.album_art.grid()
-        self.info_frame.grid()
-        self.progress_bar.grid()
-        self.time_volume_frame.grid()
-        self.controls_frame.grid()
-        self.status_label.grid()
-        self.stats_button.set_text("📊")
-        self.discover_button.set_text("🔍")
+    def _show_discover_view(self) -> None:
+        """Show discover view, hide now-playing widgets (delegates to _show_screen)."""
+        self._show_screen("discover")
 
     def _create_stats_frame(self) -> None:
         """Create the stats frame with all stats content."""
@@ -565,6 +637,8 @@ class Dashboard(tk.Tk):
         # per-label drag bindings with ScrollList, which binds the canvas and
         # rows itself and handles mouse wheel + touch drag).
         self._stats_list = ScrollList(self._stats_frame)
+        # Wire horizontal swipe to screen navigation.
+        self._stats_list.on_swipe(self._on_swipe)
         self._stats_list.pack(fill=tk.BOTH, expand=True, padx=SPACING["md"], pady=SPACING["sm"])
 
         # Bottom row: back button + export status label.
@@ -721,22 +795,6 @@ class Dashboard(tk.Tk):
 
     # --- Discover Screen (Slice 3.2) ---
 
-    def _show_discover_view(self) -> None:
-        """Show discover view, hide now-playing widgets."""
-        self._hide_all_screens_except("discover")
-        self._showing_discover = True
-        self._showing_stats = False
-
-        # Create discover frame if needed
-        if self._discover_frame is None:
-            self._create_discover_frame()
-        else:
-            self._discover_frame.grid()
-
-        self.discover_button.set_text("← Back")
-
-        self._refresh_discover_content()
-
     def _create_discover_frame(self) -> None:
         """Create the discover frame with a single ScrollList for all sections."""
         if self._discover is None:
@@ -756,6 +814,8 @@ class Dashboard(tk.Tk):
 
         # Single ScrollList holding all sections as rows
         self._discover_list = ScrollList(self._discover_frame)
+        # Wire horizontal swipe to screen navigation.
+        self._discover_list.on_swipe(self._on_swipe)
         self._discover_list.pack(fill=tk.BOTH, expand=True, padx=SPACING["md"], pady=SPACING["sm"])
 
         # Back button

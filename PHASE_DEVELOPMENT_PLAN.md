@@ -924,19 +924,18 @@ testable in isolation.
     - The speed step is a pure function in `ui/gestures.py`, so it can be tested without a display.
   - **Mouse wheel:** keep `<MouseWheel>` for Windows and macOS, and add `<Button-4>` / `<Button-5>` for X11 (the Pi). Today only `<MouseWheel>` is bound (`ui/dashboard.py:514–515`), and it never fires on X11.
   - **Large lists:** fine up to about 200 rows. For bigger libraries, Slice 3.2 shows the first 200 plus a "More" row, rather than building thousands of widgets on a Pi Zero.
-- [ ] `ui/dashboard.py` — move the Stats screen onto `ScrollList`. **(deferred to a later PR)**
+- [x] `ui/dashboard.py` — move the Stats screen onto `ScrollList`.
   - Delete `_on_stats_drag_start` and `_on_stats_drag_move`, the per-label drag bindings and the old wheel handler.
   - Keep `_canvas_coords` only if something still uses it.
-- [ ] `ui/dashboard.py` — swipe navigation. **(deferred to a later PR)**
+- [x] `ui/dashboard.py` — swipe navigation.
   - **Where swipes are recognized:**
-    - on Now Playing, through `bind_gestures` on the main content frame (the `ProgressBar` is excluded);
+    - on Now Playing, through `bind_gestures` on the main content frame (the `ProgressBar` and `VolumeSlider` are excluded);
     - on list screens, through `ScrollList.on_swipe`. Vertical drags scroll the list, and only a drag that passes the swipe test navigates.
   - **Directions:**
     - swipe left goes from Now Playing to Stats (and to Discover, once Slice 3.2 adds it);
     - swipe right goes back.
   - The existing buttons stay, so every action still works without gestures.
 - *Moved to Slice 3.2:* long press on Play/Pause to show the queue. That needs a new screen, and the queue is Slice 3.2's subject. This slice delivers long-press recognition and its tests, and the button suppression above, so 3.2 can use it safely.
-- **Dashboard migration deferred to a later PR:** moving the Stats screen onto `ScrollList` and wiring swipe navigation on the dashboard (`ui/dashboard.py`) is not part of this slice's merge. It is a separate PR; see the open `fix(slice-3.1a): ...` PR discussion. Until it lands, `ui/dashboard.py` keeps its existing hand-rolled Stats drag canvas and wheel handler.
 
 ### Documentation Deliverables
 - [ ] Rewrite `docs/usage/touch-gestures.md` to match what is built.
