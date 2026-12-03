@@ -552,10 +552,11 @@ class Dashboard(tk.Tk):
         gridded at a time. Now-playing widgets occupy rows 0-5, stats/discover
         frames occupy row 6.
         """
+        self._hide_all_screens_except(target)
+
         if target == "stats":
             if self._stats is None or not self._stats.enabled:
                 return
-            self._hide_all_screens_except("stats")
             self._showing_stats = True
             self._showing_discover = False
             self.stats_button.set_text("← Back")
@@ -567,7 +568,6 @@ class Dashboard(tk.Tk):
         elif target == "discover":
             if self._discover is None:
                 return
-            self._hide_all_screens_except("discover")
             self._showing_discover = True
             self._showing_stats = False
             self.discover_button.set_text("← Back")
@@ -577,7 +577,6 @@ class Dashboard(tk.Tk):
                 self._discover_frame.grid()
             self._refresh_discover_content()
         else:  # "now_playing"
-            self._hide_all_screens_except("now_playing")
             self._showing_stats = False
             self._showing_discover = False
             self.stats_button.set_text("📊")

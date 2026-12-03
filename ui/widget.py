@@ -9,8 +9,6 @@ import time
 import tkinter as tk
 from typing import Callable, Optional
 
-import time
-
 from ui.styles import COLORS, FONTS, SPACING, TOUCH_TARGET_SIZE, GESTURE
 from ui.gestures import GestureRecognizer, bind_gestures, momentum_step
 
