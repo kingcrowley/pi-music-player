@@ -4,6 +4,8 @@ All widgets are built on Tkinter with touch-friendly sizing (48px+ targets),
 press visual feedback, and keyboard navigation support.
 """
 
+import os
+import time
 import tkinter as tk
 from typing import Callable, Optional
 
@@ -11,6 +13,8 @@ import time
 
 from ui.styles import COLORS, FONTS, SPACING, TOUCH_TARGET_SIZE, GESTURE
 from ui.gestures import GestureRecognizer, bind_gestures, momentum_step
+
+_DEBUG_TIMING_DEFAULT = os.environ.get("PI_MUSIC_PLAYER_DEBUG_TIMING", "0").lower() in ("1", "true", "yes")
 
 
 class TouchWidget(tk.Canvas):
@@ -421,9 +425,9 @@ class ScrollList(tk.Frame):
         self._mom_speed = 0.0  # scroll units per frame (float)
         self._carry = 0.0
         self._mom_job = None
-        # Debug frame-timing for momentum. Switched on manually for Pi checks:
-        # set to True before a flick to log median/p95 frame intervals.
-        self._debug_timing = False
+        # Debug frame-timing for momentum. Enabled via env var PI_MUSIC_PLAYER_DEBUG_TIMING=1
+        # (or set to True before a flick to log median/p95 frame intervals).
+        self._debug_timing = _DEBUG_TIMING_DEFAULT
         self._mom_ticks = []
 
         # Gesture recognizer (pure Python, Tk‑driven)
@@ -562,22 +566,16 @@ class ScrollList(tk.Frame):
         self._mom_job = self.after(GESTURE["frame_ms"], self._momentum_tick)
 
     def _momentum_tick(self):
-        if abs(self._mom_speed) < 0.5:
-            # Stop when below 0.5 px/frame
-            self._mom_speed = 0.0
-            self._mom_job = None
-            # Log frame-timing stats
-            if self._debug_timing and len(self._mom_ticks) > 1:
-                intervals = [self._mom_ticks[i+1] - self._mom_ticks[i]
-                             for i in range(len(self._mom_ticks)-1)]
-                med = sorted(intervals)[len(intervals)//2]
-                p95 = sorted(intervals)[int(0.95*len(intervals))]
-                print(f"[momentum-timing] flick: n={len(intervals)} intervals, "
-                      f"median={med*1000:.1f}ms, p95={p95*1000:.1f}ms, "
-                      f"min={min(intervals)*1000:.1f}ms, max={max(intervals)*1000:.1f}ms")
-            return
         if self._debug_timing:
             self._mom_ticks.append(time.monotonic())
+
+        if abs(self._mom_speed) < 0.5:
+            # Stop when below 0.5 px/frame (natural decay)
+            self._mom_speed = 0.0
+            self._mom_job = None
+            self._log_timing_stats()
+            return
+
         # Apply friction (GESTURE["friction"] ≈ 0.90)
         self._mom_speed = momentum_step(self._mom_speed)
         # Convert to scroll units: one scroll unit = 1 pixel
@@ -592,15 +590,28 @@ class ScrollList(tk.Frame):
         at_top = frac <= 0.0
         at_bottom = self._canvas.yview()[1] >= 1.0
         if at_top or at_bottom:
-            # Snap to the nearest limit and stop
+            # Snap to the nearest limit and stop (hit list end)
             self._stop_momentum()
             if at_top:
                 self._canvas.yview_moveto(0.0)
             elif at_bottom:
                 self._canvas.yview_moveto(1.0)
+            self._log_timing_stats()
             return
-        self._mom_ticks.append(time.monotonic())
+
         self._mom_job = self.after(GESTURE["frame_ms"], self._momentum_tick)
+
+    def _log_timing_stats(self):
+        """Log median/p95 frame intervals from collected ticks."""
+        if not (self._debug_timing and len(self._mom_ticks) > 1):
+            return
+        intervals = [self._mom_ticks[i+1] - self._mom_ticks[i]
+                     for i in range(len(self._mom_ticks)-1)]
+        med = sorted(intervals)[len(intervals)//2]
+        p95 = sorted(intervals)[int(0.95*len(intervals))]
+        print(f"[momentum-timing] flick: n={len(intervals)} intervals, "
+              f"median={med*1000:.1f}ms, p95={p95*1000:.1f}ms, "
+              f"min={min(intervals)*1000:.1f}ms, max={max(intervals)*1000:.1f}ms")
 
 
 # Module-level exports
