@@ -421,6 +421,10 @@ class ScrollList(tk.Frame):
         self._mom_speed = 0.0  # scroll units per frame (float)
         self._carry = 0.0
         self._mom_job = None
+        # Debug frame-timing for momentum. Switched on manually for Pi checks:
+        # set to True before a flick to log median/p95 frame intervals.
+        self._debug_timing = False
+        self._mom_ticks = []
 
         # Gesture recognizer (pure Python, Tk‑driven)
         self._recognizer = GestureRecognizer(
@@ -553,6 +557,8 @@ class ScrollList(tk.Frame):
         self._mom_speed = speed_px_s * (GESTURE["frame_ms"] / 1000.0)
         self._carry = 0.0
         self._mom_ticks = []
+        if self._debug_timing:
+            self._mom_ticks.append(time.monotonic())
         self._mom_job = self.after(GESTURE["frame_ms"], self._momentum_tick)
 
     def _momentum_tick(self):
@@ -561,17 +567,17 @@ class ScrollList(tk.Frame):
             self._mom_speed = 0.0
             self._mom_job = None
             # Log frame-timing stats
-            if len(self._mom_ticks) > 1:
+            if self._debug_timing and len(self._mom_ticks) > 1:
                 intervals = [self._mom_ticks[i+1] - self._mom_ticks[i]
                              for i in range(len(self._mom_ticks)-1)]
                 med = sorted(intervals)[len(intervals)//2]
                 p95 = sorted(intervals)[int(0.95*len(intervals))]
                 print(f"[momentum-timing] flick: n={len(intervals)} intervals, "
-                      f"median={med:.1f}ms, p95={p95:.1f}ms, "
-                      f"min={min(intervals):.1f}ms, max={max(intervals):.1f}ms")
-                self._mom_ticks = []
+                      f"median={med*1000:.1f}ms, p95={p95*1000:.1f}ms, "
+                      f"min={min(intervals)*1000:.1f}ms, max={max(intervals)*1000:.1f}ms")
             return
-        self._mom_ticks.append(time.monotonic())
+        if self._debug_timing:
+            self._mom_ticks.append(time.monotonic())
         # Apply friction (GESTURE["friction"] ≈ 0.90)
         self._mom_speed = momentum_step(self._mom_speed)
         # Convert to scroll units: one scroll unit = 1 pixel

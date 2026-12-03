@@ -440,8 +440,8 @@ class SwipeNavigationTestCase(unittest.TestCase):
         means swipes starting on those widgets keep their own press handling.
         """
         root = self._make_dashboard()
-        npf_bindings = root.tk.call("bind", ".!frame")  # _now_playing_frame
-        root_bindings = root.tk.call("bind", ".")       # root window
+        npf_bindings = root.tk.call("bind", str(root._now_playing_frame))  # _now_playing_frame
+        root_bindings = root.tk.call("bind", ".")                          # root window
 
         self.assertIn("<Button-1>", npf_bindings,
                       "_now_playing_frame must have gesture bindings")
