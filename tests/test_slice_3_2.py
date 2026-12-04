@@ -575,6 +575,37 @@ class SwipeNavigationTestCase(unittest.TestCase):
         root._polling = False
         root.destroy()
 
+    def test_swipe_left_on_now_playing_with_stats_disabled(self):
+        """Swipe left on Now Playing with Stats disabled stays on Now Playing."""
+        root = self._make_dashboard()
+        # Disable Stats so swipe left can't navigate to it
+        root._stats = None
+        # Now Playing is initially shown
+        self.assertFalse(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+        # Swipe left on Now Playing - should stay on Now Playing since Stats is off
+        # The gesture handler is on _now_playing_frame with exclude=(progress_bar, volume_slider),
+        # and _show_screen now checks availability before hiding anything
+        root._now_playing_frame.event_generate(
+            "<ButtonPress-1>", x=400, y=200, rootx=400, rooty=200
+        )
+        root.update()
+        root._now_playing_frame.event_generate(
+            "<B1-Motion>", x=200, y=200, rootx=200, rooty=200
+        )
+        root.update()
+        root._now_playing_frame.event_generate(
+            "<ButtonRelease-1>", x=200, y=200, rootx=200, rooty=200
+        )
+        root.update()
+        # Should still be on Now Playing since Stats is disabled
+        self.assertFalse(root._showing_stats, "Should not have entered Stats since it's disabled")
+        # The now_playing_frame should still be showing
+        self.assertTrue(root._now_playing_frame.winfo_manager() != "",
+                        "Now Playing frame should still be visible")
+        root._polling = False
+        root.destroy()
+
 
 class StatsFormatTests(unittest.TestCase):
     """Test the _format_history_row helper directly."""
