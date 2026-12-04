@@ -64,22 +64,38 @@ The actual swipe threshold is `max(swipe_min_px, swipe_fraction × width)`.
 
 ---
 
-## Screen Navigation (Slice 3.2)
+## Screen Navigation (Slice 3.1a Phase C)
 
-The gesture toolkit recognises left/right swipes, but **swipe navigation is not
-wired to the dashboard yet** — it arrives in a later PR (the dashboard
-migration). Current navigation methods:
+Swipe navigation is wired into the dashboard. The screen order is
+**Now Playing → Stats → Discover** (advance via swipe left), with swipe right
+retreating back through the same chain.
+
+| Screen | Gesture | Action |
+|--------|---------|--------|
+| Now Playing | Swipe left | Open Stats |
+| Stats | Swipe left | Open Discover |
+| Stats | Swipe right | Return to Now Playing |
+| Discover | Swipe right | Return to Stats |
+
+Navigation methods:
 
 | Method | Action |
 |--------|--------|
+| **Swipe left** (Now Playing) | Opens Stats |
+| **Swipe left** (Stats) | Opens Discover |
+| **Swipe right** (Stats) | Returns to Now Playing |
+| **Swipe right** (Discover) | Returns to Stats |
 | **🔍 Discover button** (Now Playing) | Opens Discover screen |
 | **← Back button** (Discover / Stats) | Returns to Now Playing |
 
-The **ProgressBar** is always excluded from swipe recognition so that tapping
-and dragging along the progress bar seeks without navigating. Every gesture
-action still has an equivalent button, so gestures never remove existing controls.
+The **ProgressBar** and **VolumeSlider** are excluded from swipe recognition so
+that tapping and dragging along the progress bar seeks without navigating, and
+dragging the volume slider adjusts the volume without switching screens. Every
+gesture action still has an equivalent button, so gestures never remove existing
+controls.
 
-Stats ↔ Discover navigation via swipe is deferred to the dashboard migration PR.
+The full screen chain (Now Playing → Stats → Discover) is switched through a single
+`_show_screen(target)` method on the dashboard.
 
 ---
 
@@ -107,7 +123,8 @@ Use `ui.gestures.bind_gestures(widget, recognizer, on_event, exclude=())` to
 connect a `GestureRecognizer` to a Tk widget and all its descendants:
 
 - `exclude` skips a widget and its descendants. Always exclude the
-  `ProgressBar` (it seeks on `<Button-1>`).
+  `ProgressBar` (it seeks on `<Button-1>`) and `VolumeSlider` (it changes
+  volume on `<Button-1>`).
 - Never bind on the root window or the `all` bindtag.
 - On a drag or long press, the pressed `TouchButton`/`TouchWidget` has its
   pressed state cleared so its command does **not** fire at the end of a drag

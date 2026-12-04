@@ -4,6 +4,8 @@ Headless: gesture logic and momentum (no display needed).
 Tk tests: ScrollList scrolling/momentum/tap (need a display; skip headless).
 """
 
+import io
+import sys
 import time
 import unittest
 
@@ -316,6 +318,98 @@ class ScrollListMomentumUnitTests(unittest.TestCase):
         self.assertIsNotNone(self.list._mom_job)
         self.list._momentum_tick()
         self.assertIsNone(self.list._mom_job)
+
+    def test_momentum_frame_timing_log(self):
+        """Verify that the frame-timing log prints median/p95 when enabled."""
+        # Capture stdout to verify the log output
+        import io
+        import unittest.mock as mock
+
+        self.list._debug_timing = True
+
+        # Mock time.monotonic to return controlled frame intervals (~33ms each)
+        def time_gen():
+            t = 0.0
+            while True:
+                yield t
+                t += 0.033
+        mock_times = time_gen()
+        import contextlib
+        captured_output = io.StringIO()
+        with mock.patch.object(time, 'monotonic', side_effect=mock_times):
+            with contextlib.redirect_stdout(captured_output):
+                # Start momentum with a fast flick (165 px/frame)
+                self.list._start_momentum(5000.0)
+                # Drive ticks until momentum stops naturally
+                max_ticks = 200
+                tick_count = 0
+                while self.list._mom_job is not None and tick_count < max_ticks:
+                    self.list._momentum_tick()
+                    tick_count += 1
+        output = captured_output.getvalue()
+
+        # The log should have been printed once momentum stopped
+        self.assertIn("[momentum-timing] flick:", output)
+        self.assertIn("median=33.0ms", output)
+        self.assertIn("p95=33.0ms", output)
+
+    def test_momentum_frame_timing_log_disabled(self):
+        """Verify that nothing is printed when debug timing is off."""
+        import io
+        import unittest.mock as mock
+
+        self.list._debug_timing = False
+        self.list._mom_ticks = []
+
+        self.list._start_momentum(5000.0)
+        captured_output = io.StringIO()
+        with mock.patch('sys.stdout', captured_output):
+            for _ in range(20):
+                self.list._momentum_tick()
+                if self.list._mom_job is None:
+                    break
+            output = captured_output.getvalue()
+
+        self.assertEqual(output, "", "No output should be printed when timing is disabled")
+        self.assertEqual(len(self.list._mom_ticks), 0,
+                         "No timestamps should be recorded when timing is disabled")
+
+    def test_momentum_frame_timing_log_at_edge(self):
+        """Verify that the frame-timing log is printed when hitting list edges."""
+        import io
+        import unittest.mock as mock
+
+        self.list._debug_timing = True
+
+        # Mock time.monotonic to return controlled frame intervals (~33ms each)
+        def time_gen():
+            t = 0.0
+            while True:
+                yield t
+                t += 0.033
+        mock_times = time_gen()
+        import contextlib
+        captured_output = io.StringIO()
+        with mock.patch.object(time, 'monotonic', side_effect=mock_times):
+            with contextlib.redirect_stdout(captured_output):
+                # Start at bottom of list
+                self.list._canvas.yview_moveto(1.0)
+                self.root.update()
+                # Start momentum - should hit bottom immediately
+                self.list._start_momentum(5000.0)
+                # Drive ticks until momentum stops at bottom
+                max_ticks = 200
+                tick_count = 0
+                while self.list._mom_job is not None and tick_count < max_ticks:
+                    self.list._momentum_tick()
+                    tick_count += 1
+        output = captured_output.getvalue()
+
+        # The log should have been printed even though we hit the bottom edge
+        self.assertIn("[momentum-timing] flick:", output,
+                      "Log should be printed when momentum stops at list edge")
+        self.assertIn("median=", output, "Log should contain median")
+        self.assertIn("p95=", output, "Log should contain p95")
 
     def test_release_speed_when_holding_still(self):
         # Press, move once, then hold still with NO further motion events and

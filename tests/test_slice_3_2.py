@@ -5,6 +5,7 @@ Tests the Discover screen scaffold added in Task 1:
 - Row cap (per-section 50 + global 200) with a working trailing "More" row
 - Queue actions append to queue without clearing playback, and never clear/play
 - Button callbacks connect to the plugin engine
+- Swipe navigation tests (Phase C of Issue 21)
 """
 
 import unittest
@@ -48,6 +49,31 @@ def _make_rec_plugin(db_path: str) -> RecEngine:
     return rec
 
 
+def _make_dashboard(rec_plugin: RecEngine, tmpdir: str, player: object) -> Dashboard:
+    pm = MagicMock()
+    pm.get_plugins_with_capability.return_value = [rec_plugin]
+    cfg = Config(os.path.join(tmpdir, "config.json"))
+    cfg.set("stats.db_path", os.path.join(tmpdir, "test_stats.db"))
+
+    from core.artwork import ArtworkCache
+    art_cache = ArtworkCache(
+        max_size_mb=50,
+        cache_dir=os.path.join(tmpdir, "artcache"),
+    )
+    with patch.object(Dashboard, "_start_poll_loop"):
+        root = Dashboard(
+            music_player=player,
+            artwork_cache=art_cache,
+            config=cfg,
+            fullscreen=False,
+            plugin_manager=pm,
+        )
+    root.withdraw()
+    root.update()
+    root._current_song = {"artist": "Artist0", "title": "T", "album": "Al", "file": "/m/g0.flac"}
+    return root
+
+
 class MockMusicPlayer:
     """Minimal MusicPlayer mock that records queue calls for assertions."""
 
@@ -80,32 +106,6 @@ class MockMusicPlayer:
 
     def play(self):
         self.play_called = True
-
-
-def _make_dashboard(rec_plugin: RecEngine, tmpdir: str, player: MockMusicPlayer) -> Dashboard:
-    pm = MagicMock()
-    pm.get_plugins_with_capability.return_value = [rec_plugin]
-    cfg = Config(os.path.join(tmpdir, "config.json"))
-    # Point the stats db at a temp file so tests never touch the real db.
-    cfg.set("stats.db_path", os.path.join(tmpdir, "test_stats.db"))
-
-    from core.artwork import ArtworkCache
-    art_cache = ArtworkCache(
-        max_size_mb=50,
-        cache_dir=os.path.join(tmpdir, "artcache"),
-    )
-    with patch.object(Dashboard, "_start_poll_loop"):
-        root = Dashboard(
-            music_player=player,
-            artwork_cache=art_cache,
-            config=cfg,
-            fullscreen=False,
-            plugin_manager=pm,
-        )
-    root.withdraw()
-    root.update()
-    root._current_song = {"artist": "Artist0", "title": "T", "album": "Al", "file": "/m/g0.flac"}
-    return root
 
 
 class DiscoverScaffoldTestCase(unittest.TestCase):
@@ -141,7 +141,6 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
 
     def test_back_from_stats_leaves_now_playing_clean(self):
         """Stats -> Back must leave Now Playing (stats frame not gridded)."""
-        # Open Stats via the same toggle mechanism (stats disabled here, so open directly).
         player = MockMusicPlayer()
         root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
         # Simulate opening stats view directly to test the hide path.
@@ -290,6 +289,87 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         self.assertIsInstance(tracks, list)
         self.assertLessEqual(len(tracks), 20)
 
+    def _make_stats_dashboard(self, n_plays=10):
+        """Create a dashboard whose stats db is populated with n_plays."""
+        tmpdir = tempfile.mkdtemp()
+        db_path = os.path.join(tmpdir, "test_stats.db")
+        stats = PlayStats(db_path, enabled=True)
+        for i in range(n_plays):
+            stats.record_play_start({
+                'file': f"/m/track{i}.flac",
+                'artist': f"Artist{i}",
+                'album': f"Album{i}",
+                'title': f"Track{i}",
+                'duration': 180000,
+            })
+            stats.record_play_end(completed=True)
+        stats.close()
+
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, tmpdir, player)
+        root._toggle_stats()
+        root.update()
+        return root, tmpdir
+
+    def test_stats_screen_rows_render(self):
+        """Stats rows render from the stats data."""
+        root, tmpdir = self._make_stats_dashboard(n_plays=10)
+
+        items = root._stats_list._items
+        headers = [i for i in items if i.get("type") == "header"]
+        texts = [i for i in items if i.get("type") == "text"]
+        self.assertGreater(len(headers), 0, "Stats rows should include section headers")
+        self.assertGreater(len(texts), 0, "Stats rows should include text rows")
+        header_texts = {h["text"] for h in headers}
+        self.assertIn("Top Artists", header_texts, "Top Artists header should appear")
+        self.assertIn("Listening Time (by day/hour)", header_texts,
+                      "Listening Time header should appear")
+        self.assertIn("Recent History", header_texts,
+                      "Recent History header should appear")
+
+        # Verify day names appear in the Listening Time heatmap rows
+        day_rows = [t["text"] for t in texts if any(day + ":" in t["text"]
+                             for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))]
+        self.assertGreater(len(day_rows), 0,
+                           "Listening Time rows should have day names")
+
+        # Verify Recent History rows exist (timestamped entries, one per play)
+        history_rows = [t["text"] for t in texts if t["text"][:4].isdigit()
+                        and "-" in t["text"][:10]]
+        self.assertGreater(len(history_rows), 0,
+                           "Recent History rows should have timestamped entries")
+
+        root._polling = False
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_stats_export_csv_message(self):
+        """Export CSV message appears in the label below the Stats list."""
+        root, tmpdir = self._make_stats_dashboard(n_plays=5)
+
+        # Trigger Export CSV
+        root._export_stats_csv()
+
+        self.assertTrue(
+            root._stats_export_status.winfo_exists(),
+            "Export status label should exist",
+        )
+        label_text = root._stats_export_status.cget("text")
+        self.assertTrue(
+            "Exported to:" in label_text,
+            f"Export message should start with 'Exported to:', got: {label_text!r}",
+        )
+
+        # Verify CSV file actually exists from the label text
+        path_part = label_text.replace("Exported to:", "").strip()
+        self.assertTrue(path_part,
+                        "Export message should contain a path after 'Exported to:'")
+        self.assertTrue(os.path.exists(path_part), f"CSV file should exist at {path_part}")
+
+        root._polling = False
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
     def test_queue_lock_concurrent(self):
         """Two concurrent _append_paths_to_queue calls don't interleave batches."""
         import time
@@ -328,87 +408,212 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         # Each batch must be contiguous (no interleaving).
         self.assertIn(player.added_paths, [batch_a + batch_b, batch_b + batch_a])
 
-    def _make_stats_dashboard(self, n_plays=10):
-        """Create a dashboard whose stats db is populated with n_plays.
 
-        Populates ``tmpdir/test_stats.db`` (the same file ``_make_dashboard``
-        points the dashboard's config at), then builds the dashboard and opens
-        the Stats screen. Returns (root, tmpdir) for the caller to clean up.
-        """
-        tmpdir = tempfile.mkdtemp()
-        db_path = os.path.join(tmpdir, "test_stats.db")
-        stats = PlayStats(db_path, enabled=True)
-        for i in range(n_plays):
-            stats.record_play_start({
-                'file': f"/m/track{i}.flac",
-                'artist': f"Artist{i}",
-                'album': f"Album{i}",
-                'title': f"Track{i}",
-                'duration': 180000,
-            })
-            stats.record_play_end(completed=True)
-        stats.close()
+# -- Swipe navigation tests (Slice 3.1a Phase C) ---------------------------
 
+class SwipeNavigationTestCase(unittest.TestCase):
+    """Swipe navigation tests (Slice 3.1a Phase C).
+
+    Tests the swipe navigation fix: handler attached to _now_playing_frame
+    (not root), with exclude=(progress_bar, volume_slider).
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.db_path = os.path.join(self.tmpdir, "test.db")
+        self.rec_plugin = _make_rec_plugin(self.db_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _make_dashboard(self):
         player = MockMusicPlayer()
-        root = _make_dashboard(self.rec_plugin, tmpdir, player)
-        root._toggle_stats()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        return root
+
+    def test_gesture_handler_bound_to_content_frame_not_root(self):
+        """Gesture recogniser binds to _now_playing_frame, not root.
+
+        Binding on the root window would let every widget press bubble up,
+        defeating the exclude list (the regressions found in review).
+        Binding to the content frame with exclude=(progress_bar, volume_slider)
+        means swipes starting on those widgets keep their own press handling.
+        """
+        root = self._make_dashboard()
+        npf_bindings = root.tk.call("bind", str(root._now_playing_frame))  # _now_playing_frame
+        root_bindings = root.tk.call("bind", ".")                          # root window
+
+        self.assertIn("<Button-1>", npf_bindings,
+                      "_now_playing_frame must have gesture bindings")
+        self.assertIn("<B1-Motion>", npf_bindings,
+                      "_now_playing_frame must have gesture bindings")
+        self.assertIn("<ButtonRelease-1>", npf_bindings,
+                      "_now_playing_frame must have gesture bindings")
+        self.assertTrue(root_bindings in ((), "", None),
+                         "Root window must NOT have gesture bindings (events "
+                         "from any widget would bubble up to it)")
+        root._polling = False
+        root.destroy()
+
+    def test_show_screen_transitions(self):
+        """_show_screen advances/retreats through Now Playing → Stats → Discover."""
+        root = self._make_dashboard()
+        self.assertFalse(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        # left: Now Playing → Stats
+        root._show_screen("stats")
+        self.assertTrue(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        # left: Stats → Discover
+        root._show_screen("discover")
+        self.assertTrue(root._showing_discover)
+        self.assertFalse(root._showing_stats)
+
+        # right: Discover → Stats
+        root._show_screen("stats")
+        self.assertTrue(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        # right: Stats → Now Playing
+        root._show_screen("now_playing")
+        self.assertFalse(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        root._polling = False
+        root.destroy()
+
+    def test_on_swipe_navigates_screens(self):
+        """_on_swipe advances (left) or retreats (right) between screens."""
+        root = self._make_dashboard()
+        self.assertFalse(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        # Swipe left on Now Playing → Stats
+        root._on_swipe("left", 1000.0)
+        self.assertTrue(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        # Swipe left on Stats → Discover
+        root._on_swipe("left", 1000.0)
+        self.assertTrue(root._showing_discover)
+        self.assertFalse(root._showing_stats)
+
+        # Swipe left on Discover → no further screen (last screen)
+        root._on_swipe("left", 1000.0)
+        self.assertTrue(root._showing_discover)
+
+        # Swipe right on Discover → Stats
+        root._on_swipe("right", 1000.0)
+        self.assertTrue(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        # Swipe right on Stats → Now Playing
+        root._on_swipe("right", 1000.0)
+        self.assertFalse(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+
+        root._polling = False
+        root.destroy()
+
+    def test_swipe_left_on_now_playing_with_stats_disabled(self):
+        """Swipe left on Now Playing with Stats disabled stays on Now Playing."""
+        root = self._make_dashboard()
+        # Disable Stats so swipe left can't navigate to it
+        root._stats = None
+        # Now Playing is initially shown
+        self.assertFalse(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+        # Swipe left on Now Playing - should stay on Now Playing since Stats is off
+        root._on_swipe("left", 1000.0)
         root.update()
-        return root, tmpdir
-
-    def test_stats_screen_rows_render(self):
-        """Stats rows render from the stats data."""
-        root, tmpdir = self._make_stats_dashboard(n_plays=10)
-
-        items = root._stats_list._items
-        headers = [i for i in items if i.get("type") == "header"]
-        texts = [i for i in items if i.get("type") == "text"]
-        self.assertGreater(len(headers), 0, "Stats rows should include section headers")
-        self.assertGreater(len(texts), 0, "Stats rows should include text rows")
-        header_texts = {h["text"] for h in headers}
-        self.assertIn("Top Artists", header_texts, "Top Artists header should appear")
-        self.assertIn("Listening Time (by day/hour)", header_texts, "Listening Time header should appear")
-        self.assertIn("Recent History", header_texts, "Recent History header should appear")
-
-        # Verify day names appear in the Listening Time heatmap rows
-        day_rows = [t["text"] for t in texts if any(day + ":" in t["text"] for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))]
-        self.assertGreater(len(day_rows), 0, "Listening Time rows should have day names")
-
-        # Verify Recent History rows exist (timestamped entries, one per play)
-        history_rows = [t["text"] for t in texts if t["text"][:4].isdigit() and "-" in t["text"][:10]]
-        self.assertGreater(len(history_rows), 0, "Recent History rows should have timestamped entries")
-
+        # Should still be on Now Playing since Stats is disabled
+        self.assertFalse(root._showing_stats, "Should not have entered Stats since it's disabled")
+        # The now_playing_frame should still be showing
+        self.assertTrue(root._now_playing_frame.winfo_manager() != "",
+                        "Now Playing frame should still be visible")
         root._polling = False
         root.destroy()
-        shutil.rmtree(tmpdir, ignore_errors=True)
 
-    def test_stats_export_csv_message(self):
-        """Export CSV message appears in the label below the Stats list."""
-        root, tmpdir = self._make_stats_dashboard(n_plays=5)
-
-        # Trigger Export CSV
-        root._export_stats_csv()
-
-        self.assertTrue(
-            root._stats_export_status.winfo_exists(),
-            "Export status label should exist",
-        )
-        label_text = root._stats_export_status.cget("text")
-        self.assertTrue(
-            "Exported to:" in label_text,
-            f"Export message should start with 'Exported to:', got: {label_text!r}",
-        )
-
-        # Verify CSV file actually exists from the label text
-        path_part = label_text.replace("Exported to:", "").strip()
-        self.assertTrue(
-            path_part,
-            "Export message should contain a path after 'Exported to:'",
-        )
-        self.assertTrue(os.path.exists(path_part), f"CSV file should exist at {path_part}")
-
+    def test_swipe_left_on_stats_with_discover_disabled(self):
+        """Swipe left on Stats with Discover disabled stays on Stats."""
+        root = self._make_dashboard()
+        # Disable Discover so swipe left can't navigate to it
+        root._discover = None
+        # Stats is shown
+        root._show_screen("stats")
+        self.assertTrue(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+        # Swipe left on Stats - should stay on Stats since Discover is off
+        root._on_swipe("left", 1000.0)
+        root.update()
+        self.assertTrue(root._showing_stats, "Should stay on Stats since Discover is disabled")
+        self.assertFalse(root._showing_discover, "Should not enter Discover since it's disabled")
+        # Also verify the Stats frame is still showing (defense against empty-window bug)
+        self.assertTrue(root._stats_frame.winfo_manager(),
+                        "Stats frame should still be visible")
         root._polling = False
         root.destroy()
-        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _swipe(w, x0, x1, y):
+    """Press, 4 motions, release on widget w, with real root coordinates."""
+    rx, ry = w.winfo_rootx(), w.winfo_rooty()
+    w.event_generate("<ButtonPress-1>", x=x0, y=y, rootx=rx + x0, rooty=ry + y)
+    for k in (1, 2, 3, 4):
+        x = x0 + (x1 - x0) * k // 4
+        w.event_generate("<B1-Motion>", x=x, y=y, rootx=rx + x, rooty=ry + y, state=0x100)
+    w.event_generate("<ButtonRelease-1>", x=x1, y=y, rootx=rx + x1, rooty=ry + y, state=0x100)
+    w.update()
+
+
+class RealWidgetSwipeTests(unittest.TestCase):
+    """Swipes sent to the widget a finger would touch, in an 800x480 window."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.player = MagicMock()
+        self.d = _make_dashboard(_make_rec_plugin(os.path.join(self.tmp, "r.db")), self.tmp, self.player)
+        self.d.deiconify()
+        self.d.geometry("800x480+0+0")
+        self.d.update()
+
+    def tearDown(self):
+        self.d._polling = False
+        self.d.destroy()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _screen(self):
+        return "discover" if self.d._showing_discover else "stats" if self.d._showing_stats else "now_playing"
+
+    def test_swipe_left_on_info_opens_stats(self):
+        w = self.d.info_frame
+        _swipe(w, w.winfo_width() - 5, 5, w.winfo_height() // 2)
+        self.assertEqual(self._screen(), "stats")
+
+    def test_progress_bar_drag_seeks_and_stays(self):
+        w = self.d.progress_bar
+        _swipe(w, w.winfo_width() - 10, 10, w.winfo_height() // 2)
+        self.assertEqual(self._screen(), "now_playing")
+
+    def test_volume_slider_drag_stays(self):
+        w = self.d.volume_slider
+        _swipe(w, w.winfo_width() - 3, 2, w.winfo_height() // 2)
+        self.assertEqual(self._screen(), "now_playing")
+        self.player.set_volume.assert_called()
+
+    def test_stats_list_swipe_left_opens_discover(self):
+        self.d._show_screen("stats")
+        self.d.update()
+        _swipe(self.d._stats_list._canvas, 700, 100, 100)
+        self.assertEqual(self._screen(), "discover")
+
+    def test_discover_list_swipe_right_returns_to_stats(self):
+        self.d._show_screen("discover")
+        self.d.update()
+        _swipe(self.d._discover_list._canvas, 100, 700, 100)
+        self.assertEqual(self._screen(), "stats")
 
 
 class StatsFormatTests(unittest.TestCase):
