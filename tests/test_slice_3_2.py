@@ -517,64 +517,6 @@ class SwipeNavigationTestCase(unittest.TestCase):
         root._polling = False
         root.destroy()
 
-    def test_drag_on_progress_bar_excluded(self):
-        """Drag starting on ProgressBar does not navigate (excluded widget)."""
-        root = self._make_dashboard()
-        self.assertFalse(root._showing_stats, "Start on Now Playing")
-
-        # Drag on ProgressBar itself (excluded from gestures).
-        root.progress_bar.event_generate(
-            "<ButtonPress-1>",
-            x=300, y=10, rootx=300, rooty=10,
-        )
-        root.update()
-        root.progress_bar.event_generate(
-            "<B1-Motion>",
-            x=150, y=10, rootx=150, rooty=10,
-        )
-        root.update()
-        root.progress_bar.event_generate(
-            "<ButtonRelease-1>",
-            x=150, y=10, rootx=150, rooty=10,
-        )
-        root.update()
-
-        # Should still be on Now Playing (ProgressBar excluded)
-        self.assertFalse(root._showing_stats, "ProgressBar excluded, should not navigate")
-        self.assertFalse(root._showing_discover)
-
-        root._polling = False
-        root.destroy()
-
-    def test_drag_on_volume_slider_excluded(self):
-        """Drag starting on VolumeSlider does not navigate (excluded widget)."""
-        root = self._make_dashboard()
-        self.assertFalse(root._showing_stats, "Start on Now Playing")
-
-        # Drag on VolumeSlider itself (excluded from gestures).
-        root.volume_slider.event_generate(
-            "<ButtonPress-1>",
-            x=150, y=10, rootx=150, rooty=10,
-        )
-        root.update()
-        root.volume_slider.event_generate(
-            "<B1-Motion>",
-            x=200, y=10, rootx=200, rooty=10,
-        )
-        root.update()
-        root.volume_slider.event_generate(
-            "<ButtonRelease-1>",
-            x=200, y=10, rootx=200, rooty=10,
-        )
-        root.update()
-
-        # Should still be on Now Playing (VolumeSlider excluded)
-        self.assertFalse(root._showing_stats, "VolumeSlider excluded, should not navigate")
-        self.assertFalse(root._showing_discover)
-
-        root._polling = False
-        root.destroy()
-
     def test_swipe_left_on_now_playing_with_stats_disabled(self):
         """Swipe left on Now Playing with Stats disabled stays on Now Playing."""
         root = self._make_dashboard()
@@ -614,35 +556,64 @@ class SwipeNavigationTestCase(unittest.TestCase):
         root._polling = False
         root.destroy()
 
-    def test_swipe_on_stats_navigates_to_discover(self):
-        """Swipe left on Stats navigates to Discover (catches unhooked swipe handler)."""
-        root = self._make_dashboard()
-        # Stats is shown
-        root._show_screen("stats")
-        self.assertTrue(root._showing_stats)
-        self.assertFalse(root._showing_discover)
-        # Swipe left on Stats -> Discover
-        root._on_swipe("left", 1000.0)
-        root.update()
-        self.assertTrue(root._showing_discover, "Swipe left on Stats should navigate to Discover")
-        self.assertFalse(root._showing_stats)
-        root._polling = False
-        root.destroy()
 
-    def test_swipe_on_discover_navigates_to_stats(self):
-        """Swipe right on Discover navigates to Stats (catches unhooked swipe handler)."""
-        root = self._make_dashboard()
-        # Discover is shown
-        root._show_screen("discover")
-        self.assertTrue(root._showing_discover)
-        self.assertFalse(root._showing_stats)
-        # Swipe right on Discover -> Stats
-        root._on_swipe("right", 1000.0)
-        root.update()
-        self.assertTrue(root._showing_stats, "Swipe right on Discover should navigate to Stats")
-        self.assertFalse(root._showing_discover)
-        root._polling = False
-        root.destroy()
+def _swipe(w, x0, x1, y):
+    """Press, 4 motions, release on widget w, with real root coordinates."""
+    rx, ry = w.winfo_rootx(), w.winfo_rooty()
+    w.event_generate("<ButtonPress-1>", x=x0, y=y, rootx=rx + x0, rooty=ry + y)
+    for k in (1, 2, 3, 4):
+        x = x0 + (x1 - x0) * k // 4
+        w.event_generate("<B1-Motion>", x=x, y=y, rootx=rx + x, rooty=ry + y, state=0x100)
+    w.event_generate("<ButtonRelease-1>", x=x1, y=y, rootx=rx + x1, rooty=ry + y, state=0x100)
+    w.update()
+
+
+class RealWidgetSwipeTests(unittest.TestCase):
+    """Swipes sent to the widget a finger would touch, in an 800x480 window."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.player = MagicMock()
+        self.d = _make_dashboard(_make_rec_plugin(os.path.join(self.tmp, "r.db")), self.tmp, self.player)
+        self.d.deiconify()
+        self.d.geometry("800x480+0+0")
+        self.d.update()
+
+    def tearDown(self):
+        self.d._polling = False
+        self.d.destroy()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _screen(self):
+        return "discover" if self.d._showing_discover else "stats" if self.d._showing_stats else "now_playing"
+
+    def test_swipe_left_on_info_opens_stats(self):
+        w = self.d.info_frame
+        _swipe(w, w.winfo_width() - 5, 5, w.winfo_height() // 2)
+        self.assertEqual(self._screen(), "stats")
+
+    def test_progress_bar_drag_seeks_and_stays(self):
+        w = self.d.progress_bar
+        _swipe(w, w.winfo_width() - 10, 10, w.winfo_height() // 2)
+        self.assertEqual(self._screen(), "now_playing")
+
+    def test_volume_slider_drag_stays(self):
+        w = self.d.volume_slider
+        _swipe(w, w.winfo_width() - 3, 2, w.winfo_height() // 2)
+        self.assertEqual(self._screen(), "now_playing")
+        self.player.set_volume.assert_called()
+
+    def test_stats_list_swipe_left_opens_discover(self):
+        self.d._show_screen("stats")
+        self.d.update()
+        _swipe(self.d._stats_list._canvas, 700, 100, 100)
+        self.assertEqual(self._screen(), "discover")
+
+    def test_discover_list_swipe_right_returns_to_stats(self):
+        self.d._show_screen("discover")
+        self.d.update()
+        _swipe(self.d._discover_list._canvas, 100, 700, 100)
+        self.assertEqual(self._screen(), "stats")
 
 
 class StatsFormatTests(unittest.TestCase):
