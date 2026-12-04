@@ -524,24 +524,19 @@ class Dashboard(tk.Tk):
         Args:
             target: "stats", "discover", or "now_playing" — the one to keep showing.
         """
-        # Hide now-playing content frame
-        if target == "stats":
-            self._now_playing_frame.grid_remove()
-            self.stats_button.set_text("📊")
-            self.discover_button.set_text("🔍")
-        elif target == "discover":
-            self._now_playing_frame.grid_remove()
-            self.stats_button.set_text("📊")
+        # Hide now-playing content frame (always removed; caller re-grids it if needed)
+        self._now_playing_frame.grid_remove()
+        self.stats_button.set_text("📊")
+
+        # Set discover button text based on target
+        if target == "discover":
             self.discover_button.set_text("← Back")
-        elif target == "now_playing":
-            self._now_playing_frame.grid_remove()
-            self.stats_button.set_text("📊")
+        else:
             self.discover_button.set_text("🔍")
 
-        # Hide stats frame
+        # Hide stats and discover frames
         if self._stats_frame is not None:
             self._stats_frame.grid_remove()
-        # Hide discover frame
         if self._discover_frame is not None:
             self._discover_frame.grid_remove()
 
