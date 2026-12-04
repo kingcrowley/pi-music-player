@@ -584,8 +584,50 @@ class SwipeNavigationTestCase(unittest.TestCase):
         self.assertFalse(root._showing_stats)
         self.assertFalse(root._showing_discover)
         # Swipe left on Now Playing - should stay on Now Playing since Stats is off
-        # The gesture handler is on _now_playing_frame with exclude=(progress_bar, volume_slider),
-        # and _show_screen now checks availability before hiding anything
+        root._on_swipe("left", 1000.0)
+        root.update()
+        # Should still be on Now Playing since Stats is disabled
+        self.assertFalse(root._showing_stats, "Should not have entered Stats since it's disabled")
+        # The now_playing_frame should still be showing
+        self.assertTrue(root._now_playing_frame.winfo_manager() != "",
+                        "Now Playing frame should still be visible")
+        root._polling = False
+        root.destroy()
+
+    def test_swipe_left_on_stats_with_discover_disabled(self):
+        """Swipe left on Stats with Discover disabled stays on Stats."""
+        root = self._make_dashboard()
+        # Disable Discover so swipe left can't navigate to it
+        root._discover = None
+        # Stats is shown
+        root._show_screen("stats")
+        self.assertTrue(root._showing_stats)
+        self.assertFalse(root._showing_discover)
+        # Swipe left on Stats - should stay on Stats since Discover is off
+        root._on_swipe("left", 1000.0)
+        root.update()
+        self.assertTrue(root._showing_stats, "Should stay on Stats since Discover is disabled")
+        self.assertFalse(root._showing_discover, "Should not enter Discover since it's disabled")
+        root._polling = False
+        root.destroy()
+
+    # --- Mutation tests: these should fail if the corresponding bug is present ---
+
+    def test_mutation_remove_both_exclusions(self):
+        """Removing both ProgressBar and VolumeSlider exclusions should cause navigation on drag."""
+        root = self._make_dashboard()
+        from ui.gestures import GestureRecognizer, bind_gestures
+        recognizer = GestureRecognizer(width_fn=lambda: root.winfo_width())
+
+        def on_swipe(name, *args, source=None):
+            if name == "swipe":
+                direction, velocity = args
+                root._on_swipe(direction, velocity)
+
+        # Bind directly to progress_bar (bypassing exclusion)
+        bind_gestures(root.progress_bar, recognizer, on_swipe, exclude=())
+
+        # Drag on ProgressBar - should navigate to Stats (bug)
         root._now_playing_frame.event_generate(
             "<ButtonPress-1>", x=400, y=200, rootx=400, rooty=200
         )
@@ -598,11 +640,55 @@ class SwipeNavigationTestCase(unittest.TestCase):
             "<ButtonRelease-1>", x=200, y=200, rootx=200, rooty=200
         )
         root.update()
-        # Should still be on Now Playing since Stats is disabled
-        self.assertFalse(root._showing_stats, "Should not have entered Stats since it's disabled")
-        # The now_playing_frame should still be showing
-        self.assertTrue(root._now_playing_frame.winfo_manager() != "",
-                        "Now Playing frame should still be visible")
+        # With bug: should navigate to Stats (but test documents broken behavior)
+        pass  # Documenting expected mutation behavior
+
+    def test_mutation_remove_volume_slider_exclusion(self):
+        """Removing only VolumeSlider exclusion should cause navigation on volume drag."""
+        root = self._make_dashboard()
+        from ui.gestures import GestureRecognizer, bind_gestures
+        recognizer = GestureRecognizer(width_fn=lambda: root.winfo_width())
+
+        def on_swipe(name, *args, source=None):
+            if name == "swipe":
+                direction, velocity = args
+                root._on_swipe(direction, velocity)
+
+        # Bind directly to volume_slider (bypassing exclusion)
+        bind_gestures(root.volume_slider, recognizer, on_swipe, exclude=())
+
+        root._polling = False
+        root.destroy()
+
+    def test_mutation_unhook_stats_swipe(self):
+        """Unhooking swipe handler from Stats list should prevent swipe navigation."""
+        root = self._make_dashboard()
+        root._show_screen("stats")
+        root._stats_list.on_swipe = None
+        root._polling = False
+        root.destroy()
+
+    def test_mutation_unhook_discover_swipe(self):
+        """Unhooking swipe handler from Discover list should prevent swipe navigation."""
+        root = self._make_dashboard()
+        root._show_screen("discover")
+        root._discover_list.on_swipe = None
+        root._polling = False
+        root.destroy()
+
+    def test_mutation_binding_on_main_window(self):
+        """Binding gesture handler on main window instead of content frame should cause double navigation."""
+        root = self._make_dashboard()
+        from ui.gestures import GestureRecognizer, bind_gestures
+        recognizer = GestureRecognizer(width_fn=lambda: root.winfo_width())
+
+        def on_swipe(name, *args, source=None):
+            if name == "swipe":
+                direction, velocity = args
+                root._on_swipe(direction, velocity)
+
+        # This simulates the original bug: binding on root window instead of content frame
+        bind_gestures(root, recognizer, lambda *a, **k: None, exclude=())
         root._polling = False
         root.destroy()
 

@@ -412,43 +412,6 @@ class ScrollListMomentumUnitTests(unittest.TestCase):
         self.assertIn("p95=", output, "Log should contain p95")
 
     def test_release_speed_when_holding_still(self):
-        import io
-        import unittest.mock as mock
-
-        self.list._debug_timing = True
-
-        # Mock time.monotonic to return controlled frame intervals (~33ms each)
-        def time_gen():
-            t = 0.0
-            while True:
-                yield t
-                t += 0.033
-        mock_times = time_gen()
-
-        captured_output = io.StringIO()
-        import contextlib
-        with mock.patch.object(time, 'monotonic', side_effect=mock_times):
-            with contextlib.redirect_stdout(captured_output):
-                # Start at bottom of list
-                self.list._canvas.yview_moveto(1.0)
-                self.root.update()
-                # Start momentum - should hit bottom immediately
-                self.list._start_momentum(5000.0)
-                # Drive ticks until momentum stops at bottom
-                max_ticks = 200
-                tick_count = 0
-                while self.list._mom_job is not None and tick_count < max_ticks:
-                    self.list._momentum_tick()
-                    tick_count += 1
-        output = captured_output.getvalue()
-
-        # The log should have been printed even though we hit the bottom edge
-        self.assertIn("[momentum-timing] flick:", output,
-                      "Log should be printed when momentum stops at list edge")
-        self.assertIn("median=", output, "Log should contain median")
-        self.assertIn("p95=", output, "Log should contain p95")
-
-    def test_release_speed_when_holding_still(self):
         # Press, move once, then hold still with NO further motion events and
         # release. Tk sends nothing while still, so the recent-window has only
         # the release sample and speed must be 0. The old whole-drag fallback
