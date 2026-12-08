@@ -1006,15 +1006,36 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
 ### Slice 3.2: Discovery Features in UI
 **Goal:** Surface recommendations in the dashboard
 
-> **Ordering note:** Slice 3.2 is being developed ahead of the main dashboard
-> migration (issue 21) because it only depends on the Touch Toolkit primitives
-> from Slice 3.1a (GestureRecognizer, ScrollList, bind_gestures). The Discover
-> screen and the Now Playing / Stats / Discover toggle are self-contained.
+> **Ordering note:** Slice 3.2 builds on the Touch Toolkit primitives from
+> Slice 3.1a (GestureRecognizer, ScrollList, bind_gestures) and the merged
+> Swipe navigation (issue 21). The Discover screen and the Now Playing / Stats
+> / Discover toggle are self-contained, with swipe navigation available
+> across all three screens. The Queue view is NOT part of the swipe chain;
+> it is entered via long press on the Play/Pause button (visible on Now Playing)
+> and exited via the Back button or swipe right → Now Playing. The four
+> features — Play Next, Play Similar, Genre Radio, Queue view — are
+> independently shippable; none depends on the others.
 
 > **Known limitation (issue 17, item 4):** Multi-value artist tags (e.g. "A, B")
 > are stored and compared as opaque combined strings. Splitting them into
 > separate artists is an open item, deferred to a future data-model slice. The
 > Discover UI treats combined values as single artist names for now.
+
+> **Design decisions (this PR cycle):**
+> — Queue view is NOT part of the swipe chain; entered via long press on the
+>   Play/Pause button (visible on Now Playing) and exited via Back or
+>   swipe right → Now Playing.
+> — Play Next and "Add to Queue" coexist as two separate controls per Discover
+>   action row (each ≥ 48 px); Play Next inserts after the current track
+>   using MPD `addid`, appending if nothing is playing.
+> — Play Similar queues similar-artist tracks on a background thread; the
+>   button remains in the swipe flow; taps queue, swipes navigate.
+> — Genre Radio refills when ≤ 10 tracks remain after the current one, adding
+>   up to 25 tracks of that genre; repeats allowed on low-track genres; radio
+>   state is not kept across restarts; a visible indicator ("Radio: {genre}")
+>   with a way to turn it off stops it.
+> — The four features (Play Next, Play Similar, Genre Radio, Queue view) are
+>   independently shippable; none depends on another.
 
 **Requires:** Slice 3.1, Slice 3.1a
 
