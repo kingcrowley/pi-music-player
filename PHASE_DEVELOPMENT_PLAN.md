@@ -1006,35 +1006,92 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
 ### Slice 3.2: Discovery Features in UI
 **Goal:** Surface recommendations in the dashboard
 
-> **Ordering note:** Slice 3.2 is being developed ahead of the main dashboard
-> migration (issue 21) because it only depends on the Touch Toolkit primitives
-> from Slice 3.1a (GestureRecognizer, ScrollList, bind_gestures). The Discover
-> screen and the Now Playing / Stats / Discover toggle are self-contained.
+> **Ordering note:** Slice 3.2 builds on the Touch Toolkit primitives from
+> Slice 3.1a (GestureRecognizer, ScrollList, bind_gestures) and the merged
+> Swipe navigation (issue 21). The Discover screen and the Now Playing / Stats
+> / Discover toggle are self-contained, with swipe navigation available
+> across all three screens. The Queue view is NOT part of the swipe chain;
+> it is opened by the visible "📋 Queue" button on Now Playing (long-pressing
+> Play/Pause is an equivalent shortcut) and exited via the Back button or
+> swipe right → Now Playing. Build order matters: the shared `core/player.py`
+> queue methods come first, because Play Next, the Queue view and Genre Radio
+> all depend on them (see Design decisions below).
 
 > **Known limitation (issue 17, item 4):** Multi-value artist tags (e.g. "A, B")
 > are stored and compared as opaque combined strings. Splitting them into
 > separate artists is an open item, deferred to a future data-model slice. The
 > Discover UI treats combined values as single artist names for now.
 
+#### Design decisions (2026-12-08)
+
+- Queue view — read-only list of the MPD queue; shows a 200-row window around
+  the current track; each row is keyed by song id; tapping a row plays that
+  song; the first version has no Clear and no Shuffle. It opens when the
+  visible "📋 Queue" button on Now Playing is tapped (long-press on
+  Play/Pause is a shortcut) and is exited via Back or swipe right → Now
+  Playing. The view refreshes when opened and when MPD's playlist version
+  changes; it is not rebuilt on every poll.
+- Play Next and "Add to Queue" coexist as two separate controls per Discover
+  action row (each ≥ 48 px); Play Next inserts after the current track using
+  MPD `addid`, appending if nothing is playing.
+- Play Similar queues similar-artist tracks on a background thread; the button
+  remains in the swipe flow; taps queue, swipes navigate. If there is nothing
+  to queue, it shows a status message instead of failing silently.
+- Genre Radio never clears the queue: it appends genre tracks and starts
+  playback only when the player is stopped (when something is already playing
+  it just queues). It refills when fewer than 10 tracks remain after the
+  current one, adding up to 25 tracks of that genre; repeats are allowed on
+  low-track genres. As it plays, it removes its own already-played tracks,
+  keeping the most recent 5. Radio state is not kept across restarts. A
+  visible "Radio: {genre}" indicator with a Turn off control stops it; radio
+  also stops when the user taps another Discover action or picks another genre.
+- Build order: (1) `core/player.py` queue methods; (2) Play Next and "Add to
+  Queue"; (3) the Queue view; (4) Play Similar; (5) Genre Radio. Play Next,
+  the Queue view and Genre Radio all need the same `core/player.py`
+  additions, so they are not independent.
+
 **Requires:** Slice 3.1, Slice 3.1a
 
 #### Deliverables
+- `core/player.py` — queue-aware methods shared by Play Next, the Queue view
+  and Genre Radio:
+  - read the current queue as entries carrying the status fields
+    `song`, `songid`, `playlist` and `playlistlength`;
+  - insert a track after the current one (MPD `addid`), appending when nothing
+    is playing;
+  - append tracks to the queue;
+  - play a specific queue entry (tap-to-play);
+  - remove specific queue songs (used by the Genre Radio bound).
 - New "Discover" screen:
-  - **"Play Similar"** button on Now Playing → queues similar tracks
-  - **"Genre Radio"** — pick genre, plays endless shuffle
+  - **"Play Similar"** button on Now Playing → queues similar tracks on a
+    background thread; shows a status message when there is nothing to queue
+  - **"Genre Radio"** — pick a genre, then endless shuffle (see the queue rules
+    in Design decisions)
   - **"Revisit"** — albums you haven't played in 30+ days
-  - **"New to You"** — artists in library but never played (via the library scan from Slice 3.1, MPD `listallinfo`)
-- "Add to Queue" / "Play Next" actions
+  - **"New to You"** — artists in library but never played (via the library scan
+    from Slice 3.1, MPD `listallinfo`)
+- "Add to Queue" / "Play Next" actions (two separate controls per Discover row)
 - Discover lists use `ScrollList`, and Discover is reachable by swiping (Slice 3.1a)
-- Long press on Play/Pause opens the queue view, using the `long_press` recognition from
-  Slice 3.1a. Releasing after a long press must not toggle playback.
+- **Queue view** — read-only list of the queue, first version:
+  - a 200-row window around the current track; rows keyed by song id;
+  - tap a row to play that song;
+  - no Clear and no Shuffle.
+
+  Opened by the visible "📋 Queue" button on Now Playing (long-press on
+  Play/Pause is an equivalent shortcut), using the `long_press` recognition
+  from Slice 3.1a; releasing after a long press must not toggle playback.
 
 #### Test Criteria
 ```bash
 # Manual on device:
 # - Play a track
-# - Tap "Play Similar" → queue populates with related tracks
-# - Tap "Genre Radio" → plays continuous genre shuffle
+# - Tap "Play Similar" → queue populates with related tracks; with no matches, a
+#   status message appears and nothing breaks
+# - Tap "Genre Radio" while playing → queues genre tracks WITHOUT clearing the
+#   queue and WITHOUT interrupting playback
+# - Tap "Genre Radio" while stopped → starts playing
+# - Open the Queue view (📋 button or long-press Play/Pause) → read-only list;
+#   tap a row to play it
 # - "Revisit" shows stale albums
 ```
 
