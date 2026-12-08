@@ -179,14 +179,27 @@ class MusicPlayer:
                 "volume": "0",
                 "elapsed": "0",
                 "duration": "0",
+                "song": "",
+                "songid": "",
+                "playlist": "",
+                "playlistlength": "0",
             }
 
-        # Normalize and cache
+        # Normalize and cache. The four queue fields are kept alongside the
+        # playback fields: `song`/`songid` identify the current entry,
+        # `playlist` is the playlist version (changes on any queue edit —
+        # the Queue view refreshes only when it changes), and
+        # `playlistlength` lets callers count tracks remaining after the
+        # current one.
         self._last_known_state = {
             "state": result.get("state", "stop"),
             "volume": result.get("volume", "0"),
             "elapsed": result.get("elapsed", "0"),
             "duration": result.get("duration", "0"),
+            "song": result.get("song", ""),
+            "songid": result.get("songid", ""),
+            "playlist": result.get("playlist", ""),
+            "playlistlength": result.get("playlistlength", "0"),
         }
         return self._last_known_state
 
@@ -435,6 +448,181 @@ class MusicPlayer:
             if self.client:
                 self.client.clear()
         return self._execute_with_retry(_do_clear)
+
+    # --- Queue operations (Slice 3.2) -------------------------------------
+    #
+    # Shared by Play Next, the Queue view and Genre Radio. The Queue view
+    # keys rows by song id and refreshes only when the playlist version
+    # (status `playlist`) changes; Genre Radio counts tracks remaining after
+    # the current one from status `song`/`playlistlength` and trims its own
+    # played tracks by song id.
+
+    def get_queue(self) -> list:
+        """Read the current queue as normalized entries.
+
+        Each entry is a dict with keys:
+          - `position` (int): index in the queue
+          - `id` (str): MPD song id — the Queue view keys rows by this
+          - `file`, `artist`, `title`, `album`: display tags ("" if absent)
+
+        Returns:
+            List of entry dicts, empty on failure or when the queue is empty.
+        """
+        def _get_queue():
+            """Fetch the raw queue from MPD."""
+            if self.client:
+                return self.client.playlistinfo()
+            return []
+
+        result = self._execute_with_retry(_get_queue)
+        if result is False:
+            return []
+        return self._normalize_queue(result)
+
+    @staticmethod
+    def _normalize_queue(result) -> list:
+        """Normalize playlistinfo entries to {position, id, file, artist,
+        title, album}. MPD supplies `Id` (song id) and `Pos` (position) per
+        entry; entries without an Id are skipped because the Queue view
+        keys rows by song id and tap-to-play needs it. Multi-value tags
+        (lists) are joined to strings, missing tags default to "".
+        """
+        def _as_text(value) -> str:
+            if isinstance(value, list):
+                return ", ".join(str(x) for x in value)
+            if value is None:
+                return ""
+            return str(value)
+
+        normalized = []
+        for index, entry in enumerate(result or []):
+            song_id = entry.get("Id")
+            if song_id is None:
+                continue
+            try:
+                position = int(entry.get("Pos", index))
+            except (TypeError, ValueError):
+                position = index
+            normalized.append({
+                "position": position,
+                "id": str(song_id),
+                "file": _as_text(entry.get("file")),
+                "artist": _as_text(entry.get("artist")),
+                "title": _as_text(entry.get("title")),
+                "album": _as_text(entry.get("album")),
+            })
+        return normalized
+
+    def insert_after_current(self, path: str) -> str:
+        """Insert a track immediately after the currently playing song.
+
+        Uses MPD `addid` at (current position + 1) so the new track plays
+        next. When nothing is current (player stopped) the track is appended
+        to the end of the queue instead.
+
+        Args:
+            path: Path relative to MPD music directory
+
+        Returns:
+            The new song id (str), or "" on failure.
+        """
+        def _do_insert():
+            """Insert after current (or append), returning the new song id."""
+            if not self.client:
+                return ""
+            current = self.client.status().get("song")
+            if current is None:
+                # Stopped / nothing current: append.
+                return self.client.addid(path)
+            return self.client.addid(path, int(current) + 1)
+
+        result = self._execute_with_retry(_do_insert)
+        if result is False or result is None or isinstance(result, bool):
+            return ""
+        return str(result)
+
+    def add_tracks(self, paths) -> list:
+        """Append several tracks to the queue, returning their song ids.
+
+        Used by Play Similar and Genre Radio to append a batch and learn the
+        new song ids (Genre Radio tracks its own added ids so it can later
+        trim its played tracks for the queue bound).
+
+        Args:
+            paths: Iterable of paths relative to MPD music directory
+
+        Returns:
+            One entry per path, in order: the new song id (str), or "" for a
+            path that could not be added.
+        """
+        song_ids = []
+        for path in paths or []:
+            def _do_add(p=path):
+                """Append one track, returning its new song id."""
+                if self.client:
+                    return self.client.addid(p)
+                return ""
+
+            result = self._execute_with_retry(_do_add)
+            if result is False or result is None or isinstance(result, bool):
+                song_ids.append("")
+            else:
+                song_ids.append(str(result))
+        return song_ids
+
+    def play_song_id(self, song_id) -> bool:
+        """Play the queue entry with the given song id (tap-to-play).
+
+        Args:
+            song_id: MPD song id (the `id` of a queue entry)
+
+        Returns:
+            bool: True if the play command succeeded
+        """
+        try:
+            sid = int(song_id)
+        except (TypeError, ValueError):
+            return False
+
+        def _do_play():
+            """Execute MPD playid command for the tapped entry."""
+            if self.client:
+                self.client.playid(sid)
+        return self._execute_with_retry(_do_play)
+
+    def remove_song_id(self, song_id) -> bool:
+        """Remove the queue entry with the given song id.
+
+        Used by Genre Radio to trim its own already-played tracks.
+
+        Args:
+            song_id: MPD song id (the `id` of a queue entry)
+
+        Returns:
+            bool: True if the delete succeeded
+        """
+        try:
+            sid = int(song_id)
+        except (TypeError, ValueError):
+            return False
+
+        def _do_delete():
+            """Execute MPD deleteid command for the entry."""
+            if self.client:
+                self.client.deleteid(sid)
+        return self._execute_with_retry(_do_delete)
+
+    def remove_songs_by_id(self, song_ids) -> int:
+        """Remove several queue entries by song id.
+
+        Returns:
+            Number of entries successfully removed.
+        """
+        removed = 0
+        for song_id in song_ids or []:
+            if self.remove_song_id(song_id):
+                removed += 1
+        return removed
 
     @staticmethod
     def _normalize_listallinfo(result) -> list:
