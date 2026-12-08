@@ -1026,9 +1026,11 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
 
 - Queue view — read-only list of the MPD queue; shows a 200-row window around
   the current track; each row is keyed by song id; tapping a row plays that
-  song; the first version has no Clear and no Shuffle. It is opened by the
-  visible "📋 Queue" button on Now Playing (long-press on Play/Pause is a
-  shortcut) and exited via Back or swipe right → Now Playing.
+  song; the first version has no Clear and no Shuffle. It opens when the
+  visible "📋 Queue" button on Now Playing is tapped (long-press on
+  Play/Pause is a shortcut) and is exited via Back or swipe right → Now
+  Playing. The view refreshes when opened and when MPD's playlist version
+  changes; it is not rebuilt on every poll.
 - Play Next and "Add to Queue" coexist as two separate controls per Discover
   action row (each ≥ 48 px); Play Next inserts after the current track using
   MPD `addid`, appending if nothing is playing.
@@ -1041,7 +1043,8 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
   current one, adding up to 25 tracks of that genre; repeats are allowed on
   low-track genres. As it plays, it removes its own already-played tracks,
   keeping the most recent 5. Radio state is not kept across restarts. A
-  visible "Radio: {genre}" indicator with a Turn off control stops it.
+  visible "Radio: {genre}" indicator with a Turn off control stops it; radio
+  also stops when the user taps another Discover action or picks another genre.
 - Build order: (1) `core/player.py` queue methods; (2) Play Next and "Add to
   Queue"; (3) the Queue view; (4) Play Similar; (5) Genre Radio. Play Next,
   the Queue view and Genre Radio all need the same `core/player.py`
@@ -1052,7 +1055,8 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
 #### Deliverables
 - `core/player.py` — queue-aware methods shared by Play Next, the Queue view
   and Genre Radio:
-  - read the current queue as entries with song ids and positions;
+  - read the current queue as entries carrying the status fields
+    `song`, `songid`, `playlist` and `playlistlength`;
   - insert a track after the current one (MPD `addid`), appending when nothing
     is playing;
   - append tracks to the queue;
@@ -1072,6 +1076,7 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
   - a 200-row window around the current track; rows keyed by song id;
   - tap a row to play that song;
   - no Clear and no Shuffle.
+
   Opened by the visible "📋 Queue" button on Now Playing (long-press on
   Play/Pause is an equivalent shortcut), using the `long_press` recognition
   from Slice 3.1a; releasing after a long press must not toggle playback.
