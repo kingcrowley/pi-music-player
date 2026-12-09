@@ -18,6 +18,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.player import MusicPlayer
 
+try:
+    from mpd import CommandError
+except Exception:  # pragma: no cover
+    class CommandError(Exception):
+        pass
+
 
 class FakeMPDClient:
     """In-memory stand-in for python-mpd2's MPDClient.
@@ -265,6 +271,64 @@ class RemoveSongTest(unittest.TestCase):
         player, fake = _make_player()
         self.assertFalse(player.remove_song_id(None))
         self.assertEqual(fake.deleted_ids, [])
+
+
+class ReviewFindingsTest(unittest.TestCase):
+    """Tests for the review findings fixes."""
+
+    def test_CommandError_does_not_reconnect(self):
+        """With replay=True, a CommandError from addid should not reconnect
+        or mark the connection dead; the connection stays healthy."""
+        player, fake = _make_player()
+        fake.seed(["a.flac"])
+
+        # CommandError from addid when the path is not in the database.
+        # In the fake, raise it when the path contains "bad".
+        original_addid = fake.addid
+        def failing_addid(uri, position=None):
+            if "bad" in uri:
+                raise CommandError("path not found")
+            return original_addid(uri, position)
+        fake.addid = failing_addid
+
+        # add_tracks goes through _execute_with_retry(_do_add, replay=False),
+        # so a CommandError returns False without reconnecting.
+        ids = player.add_tracks(["bad.flac"])
+
+        # Path was rejected; connection stays up.
+        self.assertEqual(ids[0], "")
+        self.assertTrue(player.is_connected())
+        # The queue is unchanged since nothing was successfully added.
+        self.assertEqual(fake.files(), ["a.flac"])
+
+    def test_add_tracks_stops_on_connection_loss(self):
+        """When _connected becomes false mid-batch, remaining entries
+        should pad with "" and stop."""
+        player, fake = _make_player()
+        fake.seed(["a.flac"])
+
+        # Simulate connection death after the first successful add
+        original_addid = fake.addid
+        call_count = 0
+        def failing_addid(uri, position=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 1:
+                return original_addid(uri, position)
+            # After first success, connection dies
+            player._connected = False
+            raise CommandError("connection lost")
+
+        fake.addid = failing_addid
+
+        # We add 2 paths; connection dies on the second call (index=1).
+        # Loop: index=0 succeeds, index=1 fails -> pad remaining (2-1=1) entry with ""
+        ids = player.add_tracks(["b.flac", "c.flac"])
+
+        self.assertEqual(ids[0], fake.queue[1]["id"])
+        self.assertEqual(ids[1], "")
+        # Total 2 results for 2 input paths
+        self.assertEqual(len(ids), 2)
 
 
 if __name__ == "__main__":

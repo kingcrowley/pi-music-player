@@ -8,7 +8,7 @@ All MPD calls are wrapped in try/except — no exception propagates to UI.
 import threading
 import time
 from typing import Any, Dict, Optional
-from mpd import MPDClient as LibMPDClient
+from mpd import CommandError, MPDClient as LibMPDClient
 
 
 class MusicPlayer:
@@ -136,6 +136,13 @@ class MusicPlayer:
                     return True
                 # Query result — return as-is
                 return result
+            except CommandError as e:
+                # MPD ACK rejection (e.g. bad path for addid, unknown id for
+                # deleteid). The connection is still healthy — don't reconnect
+                # or mark it disconnected. Return False so callers know the
+                # mutation was rejected, but leave _connected untouched.
+                print(f"[MusicPlayer] Command rejected: {e}")
+                return False
             except Exception as e:
                 print(f"[MusicPlayer] Command failed: {e}. Attempting reconnect...")
                 if replay:
@@ -586,7 +593,8 @@ class MusicPlayer:
             path that could not be added.
         """
         song_ids = []
-        for path in paths or []:
+        paths = list(paths or [])
+        for index, path in enumerate(paths):
             def _do_add(p=path):
                 """Append one track, returning its new song id."""
                 if self.client:
@@ -595,6 +603,12 @@ class MusicPlayer:
 
             result = self._execute_with_retry(_do_add, replay=False)
             if result is False or result is None or isinstance(result, bool):
+                # If the connection died, fill the rest with "" and stop so
+                # we don't run connect()'s 150s backoff once per remaining
+                # path while holding the lock.
+                if not self._connected:
+                    song_ids.extend([""] * (len(paths) - index))
+                    return song_ids
                 song_ids.append("")
             else:
                 song_ids.append(str(result))
@@ -652,6 +666,11 @@ class MusicPlayer:
         for song_id in song_ids or []:
             if self.remove_song_id(song_id):
                 removed += 1
+            else:
+                # If the connection died, stop so we don't run connect()'s
+                # 150s backoff once per remaining id while holding the lock.
+                if not self._connected:
+                    break
         return removed
 
     @staticmethod
