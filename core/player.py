@@ -154,6 +154,10 @@ class MusicPlayer:
                             if result is None:
                                 return True
                             return result
+                        except CommandError as e2:
+                            # Rejected on retry: keep the connection.
+                            print(f"[MusicPlayer] Command rejected: {e2}")
+                            return False
                         except Exception as e2:
                             print(f"[MusicPlayer] Retry also failed: {e2}")
                             self._connected = False
@@ -568,8 +572,9 @@ class MusicPlayer:
             # fresh daemon-relative read is the robust interpretation.
             status = self.client.status()
             current = status.get("song")
+            # If we don't have a current song (stopped or paused), append;
+            # inserting "after current" while paused is ambiguous.
             if current is None:
-                # The track stopped between the two reads: append instead.
                 return self.client.addid(path)
             return self.client.addid(path, int(current) + 1)
 
