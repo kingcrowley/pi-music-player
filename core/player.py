@@ -547,15 +547,18 @@ class MusicPlayer:
                 return ""
             status = self.client.status()
             state = status.get("state", "stop")
-            current = status.get("song")
-            if state != "play" and state != "pause":
-                # Stopped / nothing active: append at end even if MPD still
-                # reports a selected song (it stays selected after stop).
+            if state != "play":
+                # Paused or stopped / nothing active: append at end even if
+                # MPD still reports a selected song (it stays selected after
+                # stop). Inserting "after current" while paused is ambiguous,
+                # so Play Next behaves like Add to Queue here.
                 return self.client.addid(path)
-            # Re-read the status just before sending the mutation: playback
-            # may have advanced since the caller read status, which would
-            # make an absolute position stale (insert after A while B
-            # plays would produce [A, X, B, ...] with X not next).
+            # State is play: re-read the daemon's current song right before
+            # sending the mutation. Playback may have advanced since the
+            # caller read status, which would make an absolute position stale
+            # (insert after A while B plays would produce [A, X, B, ...] with
+            # X not next). MPD's addid only takes absolute positions, so a
+            # fresh daemon-relative read is the robust interpretation.
             status = self.client.status()
             current = status.get("song")
             if current is None:
