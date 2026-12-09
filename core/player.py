@@ -664,14 +664,35 @@ class MusicPlayer:
     def remove_songs_by_id(self, song_ids) -> int:
         """Remove several queue entries by song id.
 
+        An id that was in the queue but is already gone by the time the
+        delete is attempted (or whose delete landed before an ambiguous
+        connection failure) counts as removed — the desired end state is
+        reached. An id that was never in the queue counts as a failure.
+
         Returns:
             Number of entries successfully removed.
         """
+        ids = [str(x) for x in (song_ids or [])]
+        if not ids:
+            return 0
+        # Snapshot the ids currently in the queue. This lets us tell an id
+        # that was present and is now gone (removed, possibly by an
+        # ambiguous failure that dropped the connection after MPD applied
+        # the delete) from an id that was never there (a genuine failure).
+        present_before = {entry["id"] for entry in self.get_queue()}
         removed = 0
-        for song_id in song_ids or []:
+        for song_id in ids:
+            if song_id not in present_before:
+                # Never in the queue: not a removal.
+                continue
             if self.remove_song_id(song_id):
                 removed += 1
             else:
+                # Ambiguous failure: the delete may have landed before the
+                # connection dropped. Reconcile against the current queue and
+                # treat an id that is now gone as removed.
+                if song_id not in {e["id"] for e in self.get_queue()}:
+                    removed += 1
                 # If the connection died, stop so we don't run connect()'s
                 # 150s backoff once per remaining id while holding the lock.
                 if not self._connected:

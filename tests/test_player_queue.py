@@ -267,6 +267,42 @@ class RemoveSongTest(unittest.TestCase):
         self.assertEqual(removed, 2)  # "bogus" rejected, not counted
         self.assertEqual(fake.files(), ["b.flac", "d.flac"])
 
+    def test_remove_batch_already_removed_counts_as_success(self):
+        """An id that was in the queue but is gone after an ambiguous
+        failure (the delete landed, the connection dropped) counts as removed."""
+        player, fake = _make_player()
+        ids = fake.seed(["a.flac", "b.flac", "c.flac", "d.flac"])
+
+        original_deleteid = fake.deleteid
+        call_count = 0
+        def flaky_deleteid(sid):
+            nonlocal call_count
+            call_count += 1
+            # Apply the removal, then drop the connection before reporting.
+            original_deleteid(sid)
+            if call_count == 1:
+                player._connected = False
+                raise ConnectionError("connection lost mid-delete")
+
+        fake.deleteid = flaky_deleteid
+
+        removed = player.remove_songs_by_id([ids[0]])
+
+        # The id is now gone from the queue, so it counts as removed.
+        self.assertEqual(removed, 1)
+        self.assertEqual(fake.files(), ["b.flac", "c.flac", "d.flac"])
+
+    def test_remove_batch_unknown_id_is_failure(self):
+        """An id that was never in the queue is not counted as removed."""
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac"])
+
+        removed = player.remove_songs_by_id(["999"])
+
+        # 999 was never in the queue; nothing to remove.
+        self.assertEqual(removed, 0)
+        self.assertEqual(fake.files(), ["a.flac", "b.flac"])
+
     def test_remove_rejects_bad_id(self):
         player, fake = _make_player()
         self.assertFalse(player.remove_song_id(None))
