@@ -303,11 +303,24 @@ class ReviewFindingsTest(unittest.TestCase):
 
     def test_add_tracks_stops_on_connection_loss(self):
         """When _connected becomes false mid-batch, remaining entries
-        should pad with "" and stop."""
+        should pad with "" and stop without reconnecting again.
+
+        Uses a transport ConnectionError (not CommandError) so the retry
+        path attempts connect() once, which is recorded to fail, then stops
+        without running the 150s backoff again per remaining path.
+        """
         player, fake = _make_player()
         fake.seed(["a.flac"])
 
-        # Simulate connection death after the first successful add
+        # Transport error raises ConnectionError on every attempt.
+        # Record connect() attempts to assert no repeated reconnect.
+        connect_attempts = 0
+        def failing_connect():
+            nonlocal connect_attempts
+            connect_attempts += 1
+            return False
+
+        player.connect = failing_connect
         original_addid = fake.addid
         call_count = 0
         def failing_addid(uri, position=None):
@@ -315,20 +328,25 @@ class ReviewFindingsTest(unittest.TestCase):
             call_count += 1
             if call_count <= 1:
                 return original_addid(uri, position)
-            # After first success, connection dies
+            # On the second add, simulate a dead connection.
             player._connected = False
-            raise CommandError("connection lost")
+            raise ConnectionError("connection lost")
 
         fake.addid = failing_addid
 
-        # We add 2 paths; connection dies on the second call (index=1).
-        # Loop: index=0 succeeds, index=1 fails -> pad remaining (2-1=1) entry with ""
-        ids = player.add_tracks(["b.flac", "c.flac"])
+        # Add 3 paths: index=0 succeeds, index=1 connection dies,
+        # index=2 should not trigger another connect() attempt.
+        ids = player.add_tracks(["b.flac", "c.flac", "d.flac"])
 
         self.assertEqual(ids[0], fake.queue[1]["id"])
+        # The second entry attempted to reconnect exactly once.
+        self.assertEqual(connect_attempts, 1)
         self.assertEqual(ids[1], "")
-        # Total 2 results for 2 input paths
-        self.assertEqual(len(ids), 2)
+        self.assertEqual(ids[2], "")
+        # Total 3 results for 3 input paths.
+        self.assertEqual(len(ids), 3)
+        # Queue should still only have the first added track.
+        self.assertEqual(fake.files(), ["a.flac", "b.flac"])
 
 
 if __name__ == "__main__":
