@@ -152,9 +152,10 @@ class MusicPlayer:
                             self._connected = False
                 else:
                     # Non-replaying path: reconnect for next call but don't replay
-                    if self.connect():
-                        pass
-                    self._connected = False
+                    if not self.connect():
+                        self._connected = False
+                    # If connect() succeeded, it already set _connected = True;
+                    # don't clobber it.
                 return False
 
     def is_connected(self) -> bool:
@@ -550,6 +551,15 @@ class MusicPlayer:
             if state != "play" and state != "pause":
                 # Stopped / nothing active: append at end even if MPD still
                 # reports a selected song (it stays selected after stop).
+                return self.client.addid(path)
+            # Re-read the status just before sending the mutation: playback
+            # may have advanced since the caller read status, which would
+            # make an absolute position stale (insert after A while B
+            # plays would produce [A, X, B, ...] with X not next).
+            status = self.client.status()
+            current = status.get("song")
+            if current is None:
+                # The track stopped between the two reads: append instead.
                 return self.client.addid(path)
             return self.client.addid(path, int(current) + 1)
 
