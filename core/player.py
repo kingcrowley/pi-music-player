@@ -94,12 +94,20 @@ class MusicPlayer:
 
         return self.connect()
 
-    def _execute_with_retry(self, command, *args, **kwargs) -> Any:
+    def _execute_with_retry(self, command, *args, replay=True, **kwargs) -> Any:
         """Execute an MPD command with one retry on failure.
 
         Attempts to run the provided MPD command once.
         If the command fails (raises an exception), reconnects to MPD
         and retries the command once before giving up.
+
+        With replay=False the command is sent at most once: the
+        connection is still ensured first (via _ensure_connected), but a
+        failure after sending is not replayed. Use this for non-idempotent
+        mutations such as `addid`, where the failure may occur after MPD
+        executed the command but before the reply arrived (e.g. the
+        connection drops) and replaying would duplicate the track in the
+        queue.
 
         MPD commands return None on success and raise exceptions on failure.
         The result value is returned as-is (could be None for success).
@@ -130,17 +138,23 @@ class MusicPlayer:
                 return result
             except Exception as e:
                 print(f"[MusicPlayer] Command failed: {e}. Attempting reconnect...")
-                # Try reconnect once
-                if self.connect():
-                    try:
-                        result = command(*args, **kwargs)
-                        # Same logic: None means success for control commands
-                        if result is None:
-                            return True
-                        return result
-                    except Exception as e2:
-                        print(f"[MusicPlayer] Retry also failed: {e2}")
-                        self._connected = False
+                if replay:
+                    # Try reconnect once and replay the command
+                    if self.connect():
+                        try:
+                            result = command(*args, **kwargs)
+                            # Same logic: None means success for control commands
+                            if result is None:
+                                return True
+                            return result
+                        except Exception as e2:
+                            print(f"[MusicPlayer] Retry also failed: {e2}")
+                            self._connected = False
+                else:
+                    # Non-replaying path: reconnect for next call but don't replay
+                    if self.connect():
+                        pass
+                    self._connected = False
                 return False
 
     def is_connected(self) -> bool:
@@ -496,11 +510,11 @@ class MusicPlayer:
 
         normalized = []
         for index, entry in enumerate(result or []):
-            song_id = entry.get("Id")
+            song_id = entry.get("id")
             if song_id is None:
                 continue
             try:
-                position = int(entry.get("Pos", index))
+                position = int(entry.get("pos", index))
             except (TypeError, ValueError):
                 position = index
             normalized.append({
@@ -530,13 +544,16 @@ class MusicPlayer:
             """Insert after current (or append), returning the new song id."""
             if not self.client:
                 return ""
-            current = self.client.status().get("song")
-            if current is None:
-                # Stopped / nothing current: append.
+            status = self.client.status()
+            state = status.get("state", "stop")
+            current = status.get("song")
+            if state != "play" and state != "pause":
+                # Stopped / nothing active: append at end even if MPD still
+                # reports a selected song (it stays selected after stop).
                 return self.client.addid(path)
             return self.client.addid(path, int(current) + 1)
 
-        result = self._execute_with_retry(_do_insert)
+        result = self._execute_with_retry(_do_insert, replay=False)
         if result is False or result is None or isinstance(result, bool):
             return ""
         return str(result)
@@ -563,7 +580,7 @@ class MusicPlayer:
                     return self.client.addid(p)
                 return ""
 
-            result = self._execute_with_retry(_do_add)
+            result = self._execute_with_retry(_do_add, replay=False)
             if result is False or result is None or isinstance(result, bool):
                 song_ids.append("")
             else:

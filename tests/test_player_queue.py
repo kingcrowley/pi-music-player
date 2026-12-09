@@ -28,9 +28,10 @@ class FakeMPDClient:
     """
 
     def __init__(self):
-        self.queue = []  # list of {"file", "Id", artist/title/album...}
+        self.queue = []  # list of {"file", "id", artist/title/album...}
         self._next_id = 100
         self.current_pos = None  # index of the current song, None = stopped
+        self.state_override = None  # optional forced state, e.g. "stop" with a selected song
         self.version = 1
         self.played_ids = []
         self.deleted_ids = []
@@ -44,7 +45,9 @@ class FakeMPDClient:
 
     def status(self):
         resp = {
-            "state": "play" if self.current_pos is not None else "stop",
+            "state": self.state_override
+            if self.state_override is not None
+            else ("play" if self.current_pos is not None else "stop"),
             "volume": "50",
             "elapsed": "0",
             "duration": "0",
@@ -53,14 +56,14 @@ class FakeMPDClient:
         }
         if self.current_pos is not None:
             resp["song"] = str(self.current_pos)
-            resp["songid"] = self.queue[self.current_pos]["Id"]
+            resp["songid"] = self.queue[self.current_pos]["id"]
         return resp
 
     def playlistinfo(self):
         out = []
         for i, entry in enumerate(self.queue):
             d = dict(entry)
-            d["Pos"] = str(i)
+            d["pos"] = str(i)
             out.append(d)
         return out
 
@@ -72,7 +75,7 @@ class FakeMPDClient:
 
     def addid(self, uri, position=None):
         nid = self._new_id()
-        entry = {"file": uri, "Id": str(nid)}
+        entry = {"file": uri, "id": str(nid)}
         if position is None or int(position) < 0 or int(position) >= len(self.queue):
             self.queue.append(entry)
         else:
@@ -86,7 +89,7 @@ class FakeMPDClient:
     def deleteid(self, songid):
         self.deleted_ids.append(int(songid))
         sid = str(songid)
-        self.queue = [e for e in self.queue if e["Id"] != sid]
+        self.queue = [e for e in self.queue if e["id"] != sid]
         self.version += 1
 
     # -- test helpers --------------------------------------------------------
@@ -121,7 +124,7 @@ class GetStatusQueueFieldsTest(unittest.TestCase):
         status = player.get_status()
 
         self.assertEqual(status["song"], "1")
-        self.assertEqual(status["songid"], fake.queue[1]["Id"])
+        self.assertEqual(status["songid"], fake.queue[1]["id"])
         self.assertEqual(status["playlist"], "4")  # 1 base + 3 adds
         self.assertEqual(status["playlistlength"], "3")
         # Existing keys still present.
@@ -143,9 +146,9 @@ class GetQueueTest(unittest.TestCase):
     def test_normalizes_entries(self):
         player, fake = _make_player()
         fake.queue = [
-            {"file": "a.flac", "Id": "11", "artist": "ArtistA",
+            {"file": "a.flac", "id": "11", "artist": "ArtistA",
              "title": "Song A", "album": "Album1"},
-            {"file": "b.flac", "Id": "12", "artist": "ArtistB"},
+            {"file": "b.flac", "id": "12", "artist": "ArtistB"},
         ]
 
         queue = player.get_queue()
@@ -166,9 +169,9 @@ class GetQueueTest(unittest.TestCase):
     def test_skips_entries_without_id(self):
         player, fake = _make_player()
         fake.queue = [
-            {"file": "a.flac", "Id": "11"},
+            {"file": "a.flac", "id": "11"},
             {"file": "broken.flac"},  # no Id -> cannot be keyed, skipped
-            {"file": "b.flac", "Id": "13"},
+            {"file": "b.flac", "id": "13"},
         ]
 
         queue = player.get_queue()
@@ -189,7 +192,7 @@ class InsertAfterCurrentTest(unittest.TestCase):
         new_id = player.insert_after_current("x.flac")
 
         self.assertEqual(fake.files(), ["a.flac", "x.flac", "b.flac", "c.flac"])
-        self.assertEqual(new_id, fake.queue[1]["Id"])
+        self.assertEqual(new_id, fake.queue[1]["id"])
 
     def test_appends_when_stopped(self):
         player, fake = _make_player()
@@ -199,7 +202,20 @@ class InsertAfterCurrentTest(unittest.TestCase):
         new_id = player.insert_after_current("x.flac")
 
         self.assertEqual(fake.files(), ["a.flac", "b.flac", "x.flac"])
-        self.assertEqual(new_id, fake.queue[2]["Id"])
+        self.assertEqual(new_id, fake.queue[2]["id"])
+
+    def test_appends_when_stopped_but_song_selected(self):
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac"])
+        # MPD can report a selected songid after stop; since nothing is
+        # active, we must append rather than insert after it.
+        fake.current_pos = 0
+        fake.state_override = "stop"
+
+        new_id = player.insert_after_current("x.flac")
+
+        self.assertEqual(fake.files(), ["a.flac", "b.flac", "x.flac"])
+        self.assertEqual(new_id, fake.queue[2]["id"])
 
 
 class AddTracksTest(unittest.TestCase):
@@ -210,7 +226,7 @@ class AddTracksTest(unittest.TestCase):
         ids = player.add_tracks(["b.flac", "c.flac"])
 
         self.assertEqual(fake.files(), ["a.flac", "b.flac", "c.flac"])
-        self.assertEqual(ids, [fake.queue[1]["Id"], fake.queue[2]["Id"]])
+        self.assertEqual(ids, [fake.queue[1]["id"], fake.queue[2]["id"]])
 
 
 class PlaySongIdTest(unittest.TestCase):
