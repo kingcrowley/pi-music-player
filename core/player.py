@@ -582,9 +582,10 @@ class MusicPlayer:
             # fresh daemon-relative read is the robust interpretation.
             status = self.client.status()
             current = status.get("song")
-            # If we don't have a current song (stopped or paused), append;
-            # inserting "after current" while paused is ambiguous.
-            if current is None:
+            # Use state and song from this same final response. If playback
+            # stopped between the two reads, MPD may still report a selected
+            # song; append rather than inserting after it.
+            if status.get("state", "stop") != "play" or current is None:
                 return self.client.addid(path)
             return self.client.addid(path, int(current) + 1)
 
@@ -707,15 +708,19 @@ class MusicPlayer:
             else:
                 # Ambiguous failure: the delete may have landed before the
                 # connection dropped. Reconcile against the current queue and
-                # treat an id that is now gone as removed — but only if the
-                # reconciliation read actually succeeded. An unavailable read
-                # proves nothing: get_queue() collapses failure and empty to
-                # the same [], so a failed read must not count as removed.
-                current_entries = self._read_queue_entries()
-                if current_entries is not None and song_id not in {
-                    e["id"] for e in current_entries
-                }:
-                    removed += 1
+                # treat an id that is now gone as removed — but only if both
+                # reads succeeded in bracketing the delete: the initial
+                # snapshot contained the id, and the reconciliation read
+                # succeeded. An unavailable read proves nothing: get_queue()
+                # collapses failure and empty to the same [], so a failed
+                # read must not count as removed, and without prior presence
+                # later absence may simply mean the id was never queued.
+                if present_before is not None and song_id in present_before:
+                    current_entries = self._read_queue_entries()
+                    if current_entries is not None and song_id not in {
+                        e["id"] for e in current_entries
+                    }:
+                        removed += 1
                 # If the connection died, stop so we don't run connect()'s
                 # 150s backoff once per remaining id while holding the lock.
                 if not self._connected:

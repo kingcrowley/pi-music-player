@@ -223,6 +223,25 @@ class InsertAfterCurrentTest(unittest.TestCase):
         self.assertEqual(fake.files(), ["a.flac", "b.flac", "x.flac"])
         self.assertEqual(new_id, fake.queue[2]["id"])
 
+    def test_appends_if_playback_stops_between_status_reads(self):
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac", "c.flac"])
+        fake.current_pos = 0
+
+        # First read says playing; by the final read playback has stopped
+        # but MPD still reports song 0 selected. The final response must
+        # govern, so the new track appends instead of inserting after it.
+        responses = iter([
+            {"state": "play", "song": "0", "songid": fake.queue[0]["id"]},
+            {"state": "stop", "song": "0", "songid": fake.queue[0]["id"]},
+        ])
+        fake.status = lambda: next(responses)
+
+        new_id = player.insert_after_current("x.flac")
+
+        self.assertEqual(fake.files(), ["a.flac", "b.flac", "c.flac", "x.flac"])
+        self.assertEqual(new_id, fake.queue[3]["id"])
+
 
 class AddTracksTest(unittest.TestCase):
     def test_appends_batch_and_returns_ids(self):
@@ -330,6 +349,60 @@ class RemoveSongTest(unittest.TestCase):
         # 999 was never in the queue; nothing to remove.
         self.assertEqual(removed, 0)
         self.assertEqual(fake.files(), ["a.flac", "b.flac"])
+
+    def test_remove_batch_unknown_id_not_reconciled_without_initial_snapshot(self):
+        """If the initial snapshot was unavailable, a rejected delete for an
+        unknown id must not be counted merely because a later read succeeds
+        and the id is absent."""
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac"])
+
+        connect_calls = 0
+
+        def sequenced_connect():
+            nonlocal connect_calls
+            connect_calls += 1
+            if connect_calls == 1:
+                return False
+            player._connected = True
+            return True
+
+        player.connect = sequenced_connect
+        player._connected = False
+
+        def rejecting_deleteid(sid):
+            raise CommandError("unknown song id")
+
+        fake.deleteid = rejecting_deleteid
+
+        removed = player.remove_songs_by_id(["999"])
+
+        self.assertEqual(removed, 0)
+        self.assertEqual(fake.files(), ["a.flac", "b.flac"])
+
+    def test_remove_batch_success_counts_without_initial_snapshot(self):
+        """A successful delete still counts when the initial snapshot was
+        unavailable."""
+        player, fake = _make_player()
+        ids = fake.seed(["a.flac", "b.flac", "c.flac"])
+
+        connect_calls = 0
+
+        def sequenced_connect():
+            nonlocal connect_calls
+            connect_calls += 1
+            if connect_calls == 1:
+                return False
+            player._connected = True
+            return True
+
+        player.connect = sequenced_connect
+        player._connected = False
+
+        removed = player.remove_songs_by_id([ids[0]])
+
+        self.assertEqual(removed, 1)
+        self.assertEqual(fake.files(), ["b.flac", "c.flac"])
 
     def test_remove_rejects_bad_id(self):
         player, fake = _make_player()
