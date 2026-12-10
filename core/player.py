@@ -494,6 +494,16 @@ class MusicPlayer:
         Returns:
             List of entry dicts, empty on failure or when the queue is empty.
         """
+        entries = self._read_queue_entries()
+        return [] if entries is None else entries
+
+    def _read_queue_entries(self):
+        """Read normalized queue entries, or None if the read failed.
+
+        Callers that reconcile queue state (remove_songs_by_id) need to tell
+        a successful empty queue apart from an unavailable read; get_queue()
+        deliberately collapses both to [] for its simpler public contract.
+        """
         def _get_queue():
             """Fetch the raw queue from MPD."""
             if self.client:
@@ -502,7 +512,7 @@ class MusicPlayer:
 
         result = self._execute_with_retry(_get_queue)
         if result is False:
-            return []
+            return None
         return self._normalize_queue(result)
 
     @staticmethod
@@ -672,17 +682,24 @@ class MusicPlayer:
         Returns:
             Number of entries successfully removed.
         """
-        ids = [str(x) for x in (song_ids or [])]
+        ids = list(dict.fromkeys(str(x) for x in (song_ids or [])))
         if not ids:
             return 0
         # Snapshot the ids currently in the queue. This lets us tell an id
         # that was present and is now gone (removed, possibly by an
         # ambiguous failure that dropped the connection after MPD applied
         # the delete) from an id that was never there (a genuine failure).
-        present_before = {entry["id"] for entry in self.get_queue()}
+        # present_before is None when that snapshot could not be read, in
+        # which case we fall back to attempting each delete.
+        initial_entries = self._read_queue_entries()
+        present_before = (
+            None
+            if initial_entries is None
+            else {entry["id"] for entry in initial_entries}
+        )
         removed = 0
         for song_id in ids:
-            if song_id not in present_before:
+            if present_before is not None and song_id not in present_before:
                 # Never in the queue: not a removal.
                 continue
             if self.remove_song_id(song_id):
@@ -690,8 +707,14 @@ class MusicPlayer:
             else:
                 # Ambiguous failure: the delete may have landed before the
                 # connection dropped. Reconcile against the current queue and
-                # treat an id that is now gone as removed.
-                if song_id not in {e["id"] for e in self.get_queue()}:
+                # treat an id that is now gone as removed — but only if the
+                # reconciliation read actually succeeded. An unavailable read
+                # proves nothing: get_queue() collapses failure and empty to
+                # the same [], so a failed read must not count as removed.
+                current_entries = self._read_queue_entries()
+                if current_entries is not None and song_id not in {
+                    e["id"] for e in current_entries
+                }:
                     removed += 1
                 # If the connection died, stop so we don't run connect()'s
                 # 150s backoff once per remaining id while holding the lock.
