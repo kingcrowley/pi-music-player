@@ -962,6 +962,7 @@ class Dashboard(tk.Tk):
             # Queue (appends to end). Both run on background threads to avoid
             # freezing the UI, and neither interrupts current playback.
             # Each is at least the 48px minimum touch target (TOUCH_TARGET_SIZE).
+            # Show the recommendation label between the two controls.
             btn_width = max(TOUCH_TARGET_SIZE, 120)
             # Horizontally pack the two buttons with small spacing inside a frame
             frame = tk.Frame(parent, bg=COLORS["bg"])
@@ -971,14 +972,25 @@ class Dashboard(tk.Tk):
                 width=btn_width,
                 command=lambda i=item: self._play_next_discover_item(i),
             )
+            # Show the recommendation name (artist/genre/track) beside the controls
+            label_text = item.get("label", "")
+            label = tk.Label(
+                frame,
+                text=label_text,
+                font=FONTS["status"],
+                fg=COLORS["muted"],
+                bg=COLORS["bg"],
+                anchor="w",
+            )
             add_queue_btn = TouchButton(
                 frame,
                 text="Add to Queue",
                 width=btn_width,
                 command=lambda i=item: self._add_discover_item_to_queue(i),
             )
-            play_next_btn.pack(side=tk.LEFT, padx=4)
-            add_queue_btn.pack(side=tk.LEFT, padx=4)
+            play_next_btn.pack(side=tk.LEFT, padx=2)
+            label.pack(side=tk.LEFT, padx=2, fill=tk.X, expand=True)
+            add_queue_btn.pack(side=tk.LEFT, padx=2)
             return frame
         return tk.Frame(parent)
 
@@ -1046,6 +1058,25 @@ class Dashboard(tk.Tk):
         if self._discover is None or self.music_player is None:
             return
         kind = item.get("kind")
+
+        # Defer path resolution to the worker thread so the dashboard stays
+        # responsive while the recommendation engine looks up tracks.
+        thread = threading.Thread(
+            target=self._play_next_paths_worker,
+            args=(item,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _play_next_paths_worker(self, item: Dict[str, Any]) -> None:
+        """Resolve paths and insert them as one batch under the queue lock.
+
+        Uses insert_tracks_after_current to preserve the recommendation order
+        when playing/paused (inserts after current) and when stopped (appends).
+        """
+        if self._discover is None or self.music_player is None:
+            return
+        kind = item.get("kind")
         paths: List[str] = []
 
         if kind == "similar_artist":
@@ -1057,7 +1088,6 @@ class Dashboard(tk.Tk):
         elif kind == "artist":
             paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
         elif kind == "more":
-            # Show a toast-style status hint that more browsing needs future work.
             return
 
         # Limit to DISCOVER_QUEUE_LIMIT so a single tap never floods the queue.
@@ -1065,31 +1095,44 @@ class Dashboard(tk.Tk):
         if not paths:
             return
 
-        thread = threading.Thread(
-            target=self._play_next_paths,
-            args=(paths,),
-            daemon=True,
-        )
-        thread.start()
+        self._play_next_paths(paths)
 
     def _play_next_paths(self, paths: List[str]) -> None:
         """Insert multiple paths after the current track on a background thread.
 
-        Uses MusicPlayer.insert_after_current (which internally calls
-        insert_tracks_after_current) so tracks are placed at position
-        (current_position + 1), pushing existing queue entries forward.
-        When the player is stopped, tracks are appended to the end instead.
+        Uses MusicPlayer.insert_tracks_after_current so tracks are placed at
+        position (current_position + 1 + n), preserving their order. When
+        the player is stopped, tracks are appended to the end instead.
+        Reports the result via the status label on the UI thread.
         """
         if self.music_player is None:
             return
         with self._queue_lock:
-            for path in paths:
-                try:
-                    # insert_after_current handles both playing/paused (addid)
-                    # and stopped (append) cases internally.
-                    self.music_player.insert_after_current(path)
-                except Exception as e:
-                    logger.warning("Play Next failed for %s: %s", path, e)
+            # Use batch insertion to preserve order and avoid per-path reconnects
+            song_ids = self.music_player.insert_tracks_after_current(paths)
+
+        # Report outcome on the UI thread
+        self.after(0, lambda: self._report_play_next_result(paths, song_ids))
+
+    def _report_play_next_result(self, paths: List[str], song_ids: List[str]) -> None:
+        """Update the Discover screen status with Play Next outcome.
+
+        Shows how many tracks were added successfully and how many failed.
+        """
+        # Count successes and failures
+        successes = sum(1 for sid in song_ids if sid)
+        failures = len(paths) - successes
+
+        if successes == len(paths):
+            msg = f"Play Next: added {successes} track{'s' if successes != 1 else ''}"
+        elif successes > 0:
+            msg = f"Play Next: added {successes} of {len(paths)} tracks ({failures} failed)"
+        else:
+            msg = f"Play Next: failed to add any tracks"
+
+        self.status_label.config(text=msg)
+        # Restore normal status after a short delay
+        self.after(3000, lambda: self.status_label.set_state(self.status_label._state_text))
 
     # --- Polling Loop ---
 

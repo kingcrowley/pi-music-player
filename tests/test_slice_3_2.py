@@ -108,6 +108,13 @@ class MockMusicPlayer:
     def insert_after_current(self, path):
         self.inserted_after_paths.append(path)
 
+    def insert_tracks_after_current(self, paths):
+        for path in paths:
+            self.inserted_after_paths.append(path)
+        # Return one entry per path: pretend each insertion succeeded
+        # with a unique id.
+        return [str(i) for i in range(len(paths))]
+
     def clear_playlist(self):
         self.clear_called = True
 
@@ -277,7 +284,7 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         root.destroy()
 
     def test_discover_row_has_play_next_and_add_queue_buttons(self):
-        """Each action row renders two buttons: Play Next and Add to Queue."""
+        """Each action row renders Play Next, label, and Add to Queue."""
         player = MockMusicPlayer()
         root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
         root._toggle_discover()
@@ -296,22 +303,27 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         row_widget.pack(fill=tk.X)
         root.update()
 
-        # The row should be a Frame containing two TouchButtons
+        # The row should be a Frame containing Play Next, label, and Add to Queue
         self.assertIsInstance(row_widget, tk.Frame)
         children = row_widget.winfo_children()
-        self.assertEqual(len(children), 2, "Each action row should have two buttons")
+        self.assertEqual(len(children), 3, "Each action row should have three children: Play Next, label, Add to Queue")
 
-        # First button: Play Next
+        # First: Play Next button
         play_next_btn = children[0]
         self.assertIsInstance(play_next_btn, TouchButton)
         self.assertEqual(play_next_btn._text, "Play Next")
 
-        # Second button: Add to Queue
-        add_queue_btn = children[1]
+        # Second: Label showing the recommendation name
+        label = children[1]
+        self.assertIsInstance(label, tk.Label)
+        self.assertEqual(label.cget("text"), action_item.get("label", ""))
+
+        # Third: Add to Queue button
+        add_queue_btn = children[2]
         self.assertIsInstance(add_queue_btn, TouchButton)
         self.assertEqual(add_queue_btn._text, "Add to Queue")
 
-        # Both should meet minimum touch target size
+        # Both buttons should meet minimum touch target size
         self.assertGreaterEqual(play_next_btn.winfo_reqwidth(), TOUCH_TARGET_SIZE)
         self.assertGreaterEqual(add_queue_btn.winfo_reqwidth(), TOUCH_TARGET_SIZE)
 
@@ -319,7 +331,7 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         root.destroy()
 
     def test_play_next_action_calls_insert_after_current(self):
-        """Play Next action calls insert_after_current; must NOT clear playlist or play."""
+        """Play Next action calls insert_tracks_after_current; must NOT clear playlist or play."""
         player = MockMusicPlayer()
         root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
         root._toggle_discover()
@@ -336,12 +348,28 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
                 tapped = item
                 break
         self.assertIsNotNone(tapped, "Expected an action row to tap")
-        root._play_next_discover_item(tapped)
-        root.update()
 
-        # allow background thread
-        import time
-        time.sleep(0.5)
+        # Capture the worker thread created by _play_next_discover_item
+        import ui.dashboard as dashboard_module
+        original_thread = dashboard_module.threading.Thread
+        threads = []
+
+        class CapturingThread(original_thread):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                threads.append(self)
+
+        dashboard_module.threading.Thread = CapturingThread
+        try:
+            root._play_next_discover_item(tapped)
+        finally:
+            dashboard_module.threading.Thread = original_thread
+
+        # Join the worker thread so the insertion has completed
+        for t in threads:
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive(), "Play Next worker thread should finish")
+
         self.assertFalse(player.clear_called, "Play Next must not clear the queue")
         self.assertFalse(player.play_called, "Play Next must not play")
         self.assertTrue(len(player.inserted_after_paths) > 0, "Play Next should have inserted tracks")
