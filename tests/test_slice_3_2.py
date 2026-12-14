@@ -109,8 +109,13 @@ class MockMusicPlayer:
         self.inserted_after_paths.append(path)
 
     def insert_tracks_after_current(self, paths):
-        for path in paths:
-            self.inserted_after_paths.append(path)
+        self.inserted_after_paths.extend(paths)
+        # Return one entry per path: pretend each insertion succeeded
+        # with a unique id.
+        return [str(i) for i in range(len(paths))]
+
+    def add_tracks(self, paths):
+        self.added_paths.extend(paths)
         # Return one entry per path: pretend each insertion succeeded
         # with a unique id.
         return [str(i) for i in range(len(paths))]
@@ -485,14 +490,15 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         player = MockMusicPlayer()
         root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
 
-        # Slow down add_to_playlist so the two threads overlap.
-        original_add = player.add_to_playlist
+        # Slow down add_tracks so the two threads overlap.
+        original_add = player.add_tracks
+        added_lock = threading.Lock()
 
-        def slow_add(path):
+        def slow_add_batch(paths):
             time.sleep(0.01)
-            original_add(path)
+            original_add(paths)
 
-        player.add_to_playlist = slow_add
+        player.add_tracks = slow_add_batch
 
         batch_a = [f"/m/a{i}.flac" for i in range(10)]
         batch_b = [f"/m/b{i}.flac" for i in range(10)]
