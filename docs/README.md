@@ -41,6 +41,7 @@ Built with Python 3 + Tkinter + a **plugin architecture** that lets anyone add a
 | [`docs/configuration/network-mounts.md`](configuration/network-mounts.md) | SMB/NAS mount via `/etc/fstab` |
 | [`docs/development/plugin-api.md`](development/plugin-api.md) | Plugin API specification for developers |
 | [`docs/development/plugin-developer-guide.md`](development/plugin-developer-guide.md) | Step-by-step guide to building plugins |
+| [`docs/development/artist-facts-plugin.md`](development/artist-facts-plugin.md) | Plan for the Artist Facts plugin (Slice 5.5, not started) |
 | [`docs/usage/dashboard-guide.md`](usage/dashboard-guide.md) | UI feature reference |
 | [`docs/usage/touch-gestures.md`](usage/touch-gestures.md) | Touchscreen interaction guide |
 | [`docs/features/play-statistics.md`](features/play-statistics.md) | Play statistics schema and usage |
