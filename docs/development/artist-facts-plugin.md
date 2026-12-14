@@ -79,7 +79,7 @@ Folder `plugins/artist-facts/`, with `"auto_load": false` and `"capabilities": [
 - **On song change:** hand the path and MBIDs to the worker and return at once. Only the newest track is kept, so skipping quickly does not build a queue.
 - **Worker:** one thread. It reads the cache, makes a request only if the cache is missing or out of date, then stores the finished text in memory.
 - **`get_fact_for_track(path)`:** returns the text in memory if it belongs to that path, otherwise "". It does no database or network work, so it is safe to call from the UI thread.
-- **Shutdown:** stop the worker and close the database. The request timeout is shorter than the time shutdown waits.
+- **Shutdown:** tell the worker to stop, then wait up to 6 seconds for it. The worker checks for this between chunks of a reply, so it normally stops within one 4-second socket wait. It is a daemon thread and closes its own database connection, so a request that is still stuck (for example in a DNS lookup) cannot keep the player open.
 
 To turn it on in Phase 1, set `auto_load` to true in the plugin's `config.json` and restart. A proper on/off control belongs with the settings screen, which does not exist yet.
 
@@ -162,7 +162,7 @@ The same person and band can appear more than once, for separate periods or inst
 - Treat 503 as normal. At least two of about eight spaced-out test requests got one.
 - `User-Agent`: the app name, version and the project's GitHub URL. Never a personal email address.
 - Check that an MBID is a valid UUID before putting it in a URL. Accept HTTPS replies from `musicbrainz.org` only.
-- Set a 4-second timeout and a 1 MB reply limit. The reply for The Beatles was 68 KB, and for a former member 6 KB.
+- Set a 4-second socket timeout, a 5-second overall limit and a 1 MB reply limit. The socket timeout alone is not enough: it restarts each time data arrives, so a slow server can hold a request open much longer. Read the reply in chunks with `read1()`, check the time between chunks, and give up once 5 seconds have passed since the request started. Treat that as a timeout. A request can overrun by one socket wait, and a DNS lookup is not covered, so shutdown must not depend on this limit (see Shutdown in section 4). The reply for The Beatles was 68 KB, and for a former member 6 KB.
 - Use `urllib`, as the cover art code does, to avoid loading another library.
 
 **What is sent:** the artist's MBID, plus what any web request reveals (IP address and `User-Agent`). File names, paths and play history are never sent. MusicBrainz can still see which artists are played and roughly when, and the plugin's documentation must say so.
@@ -186,6 +186,8 @@ All tests use a fake fetch function. None uses the network.
 - Three quick skips lead to a lookup for the last track only.
 - A late reply for the previous track never shows on the current one.
 - Shutdown during a request finishes in time and leaves no thread running.
+- A reply that arrives a few bytes at a time is abandoned at the 5-second limit and recorded as an error. Use a fake response and clock, so the test does not really wait.
+- Shutdown returns within its 6-second wait even if the request never finishes.
 - With `auto_load` false there is no thread, no database file and no request.
 
 ## 8. Limits to meet on a Pi Zero 2 W
@@ -201,12 +203,14 @@ The plan's 50 MB total is the Phase 5 figure and already covers other features, 
 
 ## 9. Before building
 
-1. **Count the tagged tracks.** If few tracks have artist MBIDs, the label will rarely appear. MusicBrainz Picard can add them. Run this on the Pi, with the player's Python packages installed:
+1. **Count the tagged tracks.** If few tracks have artist MBIDs, the label will rarely appear. MusicBrainz Picard can add them. Run this on the Pi from the project folder, with the player's Python packages installed. It uses the MPD host and port from the player's config:
 
    ```bash
    python3 -c "
    from mpd import MPDClient
-   c = MPDClient(); c.connect('localhost', 6600)
+   from core.config import Config
+   m = Config().get('mpd', {})
+   c = MPDClient(); c.connect(m.get('host', 'localhost'), int(m.get('port', 6600)))
    t = [x for x in c.listallinfo() if 'file' in x]
    print(sum('musicbrainz_artistid' in x for x in t), 'of', len(t))"
    ```
