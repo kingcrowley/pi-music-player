@@ -39,6 +39,7 @@ docs/
 │   ├── slice-plan.md                 # This document
 │   ├── plugin-api.md                 # Plugin API specification
 │   ├── plugin-developer-guide.md     # Plugin development guide
+│   ├── artist-facts-plugin.md        # Plan for the Artist Facts plugin (Slice 5.5)
 │   ├── testing.md                    # How to run tests
 │   └── release-process.md           # PyInstaller builds, GitHub release workflow
 ├── troubleshooting/
@@ -1278,6 +1279,14 @@ xvfb-run -a python -m unittest discover -s tests -p "test_*.py"
 - Read `/sys/class/power_supply/*/capacity` for battery %
 - Display in status bar
 - Low-battery warning at 20%, auto-pause at 10%
+
+### Slice 5.5: Artist Facts Plugin (Optional)
+Full plan: [`docs/development/artist-facts-plugin.md`](docs/development/artist-facts-plugin.md)
+- Shows one cached MusicBrainz fact about the current artist on Now Playing, such as "Member of The Beatles"
+- Off by default; no network requests unless turned on
+- Works alongside the `recommendations` plugin: it claims the `artist-facts` capability, never
+  `recommendations`, and Discover is unchanged when it is off or has no data
+- Depends on Slice 3.2 and issue 29. Before building, check how many library tracks have artist MBIDs
 
 ---
 
