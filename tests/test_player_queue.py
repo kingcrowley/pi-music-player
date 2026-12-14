@@ -121,6 +121,30 @@ def _make_player():
     return player, fake
 
 
+def _install_status_connection_failure(player, fake):
+    """Make status() raise ConnectionError and sequence connect().
+
+    The first connect() call returns False and later calls return True,
+    modelling a failed reconnect after the status read. Returns a dict
+    whose "count" records how many times connect() was called.
+    """
+    calls = {"count": 0}
+
+    def sequenced_connect():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return False
+        player._connected = True
+        return True
+
+    def failing_status():
+        raise ConnectionError("status unavailable")
+
+    player.connect = sequenced_connect
+    fake.status = failing_status
+    return calls
+
+
 def _install_add_then_drop(fake):
     """Make fake.addid add the track, then raise ConnectionError.
 
@@ -287,6 +311,67 @@ class InsertTracksAfterCurrentTest(unittest.TestCase):
         self.assertEqual(ids[0], fake.queue[1]["id"])
         self.assertEqual(ids[1], "")
         self.assertEqual(ids[2], fake.queue[2]["id"])
+
+    def test_insert_after_current_status_failure_adds_nothing(self):
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac", "c.flac"])
+        fake.current_pos = 0  # "a.flac" is playing
+        calls = _install_status_connection_failure(player, fake)
+
+        new_id = player.insert_after_current("x.flac")
+
+        self.assertEqual(new_id, "")
+        self.assertEqual(fake.files(), ["a.flac", "b.flac", "c.flac"])
+        self.assertEqual(calls["count"], 1)
+
+    def test_insert_tracks_status_failure_adds_nothing(self):
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac", "c.flac"])
+        fake.current_pos = 0  # "a.flac" is playing
+        calls = _install_status_connection_failure(player, fake)
+
+        ids = player.insert_tracks_after_current(["x1.flac", "x2.flac"])
+
+        self.assertEqual(ids, ["", ""])
+        self.assertEqual(fake.files(), ["a.flac", "b.flac", "c.flac"])
+        self.assertEqual(calls["count"], 1)
+
+    def test_insert_tracks_stops_on_connection_loss(self):
+        """Like add_tracks: stop after a lost connection instead of
+        reconnecting (with backoff) for every remaining path."""
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac", "c.flac"])
+        fake.current_pos = 0  # "a.flac" is playing
+
+        connect_attempts = 0
+
+        def failing_connect():
+            nonlocal connect_attempts
+            connect_attempts += 1
+            return False
+
+        player.connect = failing_connect
+        original_addid = fake.addid
+        call_count = 0
+
+        def failing_addid(uri, position=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 1:
+                return original_addid(uri, position)
+            player._connected = False
+            raise ConnectionError("connection lost")
+
+        fake.addid = failing_addid
+
+        ids = player.insert_tracks_after_current(["x1.flac", "x2.flac", "x3.flac"])
+
+        self.assertEqual(ids[0], fake.queue[1]["id"])
+        self.assertEqual(connect_attempts, 1)
+        self.assertEqual(ids[1], "")
+        self.assertEqual(ids[2], "")
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(fake.files(), ["a.flac", "x1.flac", "b.flac", "c.flac"])
 
 
 class AddTracksTest(unittest.TestCase):

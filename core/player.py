@@ -581,7 +581,8 @@ class MusicPlayer:
 
         Returns:
             One entry per path, in order: the new song id (str), or "" for a
-            path that could not be added. If the connection is lost, the
+            path that could not be added. If the status read fails, returns
+            all "" without adding anything. If the connection is lost, the
             remaining entries are "" and no further tracks are attempted.
         """
         paths = list(paths or [])
@@ -593,6 +594,8 @@ class MusicPlayer:
             return self.client.status() if self.client else {}
 
         status = self._execute_with_retry(_read_status)
+        if not isinstance(status, dict):
+            return [""] * len(paths)
         base_position = None
         if isinstance(status, dict):
             state = status.get("state", "stop")
@@ -627,6 +630,9 @@ class MusicPlayer:
                 song_ids.append("")
             else:
                 song_ids.append(str(result))
+                # Only acknowledged adds advance the offset. If a reply was
+                # lost after MPD added a track and reconnect works, later
+                # tracks go in front of it.
                 added += 1
         return song_ids
 
