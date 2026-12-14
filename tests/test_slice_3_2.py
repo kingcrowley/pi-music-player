@@ -15,6 +15,7 @@ import sys
 import tempfile
 import shutil
 import sqlite3
+import tkinter as tk
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -23,6 +24,8 @@ from core.artwork import ArtworkCache
 from core.stats import PlayStats
 from plugins.recommendations.recommendations import MusicPlayerPlugin as RecEngine
 from ui.dashboard import Dashboard, DISCOVER_ROW_LIMIT, DISCOVER_SECTION_LIMIT
+from ui.widget import TouchButton
+from ui.styles import TOUCH_TARGET_SIZE
 
 
 def _make_rec_plugin(db_path: str) -> RecEngine:
@@ -89,6 +92,7 @@ class MockMusicPlayer:
             "file": "/m/g0.flac",
         }
         self.added_paths = []
+        self.inserted_after_paths = []
         self.clear_called = False
         self.play_called = False
 
@@ -100,6 +104,9 @@ class MockMusicPlayer:
 
     def add_to_playlist(self, path):
         self.added_paths.append(path)
+
+    def insert_after_current(self, path):
+        self.inserted_after_paths.append(path)
 
     def clear_playlist(self):
         self.clear_called = True
@@ -265,6 +272,79 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         self.assertFalse(player.clear_called, "Tap must not clear the queue")
         self.assertFalse(player.play_called, "Tap must not play")
         self.assertTrue(len(player.added_paths) > 0, "Tap should have added tracks")
+
+        root._polling = False
+        root.destroy()
+
+    def test_discover_row_has_play_next_and_add_queue_buttons(self):
+        """Each action row renders two buttons: Play Next and Add to Queue."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+
+        # Find an action row (not header or more)
+        action_item = None
+        for item in root._discover_list._items:
+            if item.get("type") == "action" and item.get("kind") != "more":
+                action_item = item
+                break
+        self.assertIsNotNone(action_item, "Expected an action row")
+
+        # Render the row widget into the inner frame
+        row_widget = root._render_discover_row(root._discover_list._inner, action_item)
+        row_widget.pack(fill=tk.X)
+        root.update()
+
+        # The row should be a Frame containing two TouchButtons
+        self.assertIsInstance(row_widget, tk.Frame)
+        children = row_widget.winfo_children()
+        self.assertEqual(len(children), 2, "Each action row should have two buttons")
+
+        # First button: Play Next
+        play_next_btn = children[0]
+        self.assertIsInstance(play_next_btn, TouchButton)
+        self.assertEqual(play_next_btn._text, "Play Next")
+
+        # Second button: Add to Queue
+        add_queue_btn = children[1]
+        self.assertIsInstance(add_queue_btn, TouchButton)
+        self.assertEqual(add_queue_btn._text, "Add to Queue")
+
+        # Both should meet minimum touch target size
+        self.assertGreaterEqual(play_next_btn.winfo_reqwidth(), TOUCH_TARGET_SIZE)
+        self.assertGreaterEqual(add_queue_btn.winfo_reqwidth(), TOUCH_TARGET_SIZE)
+
+        root._polling = False
+        root.destroy()
+
+    def test_play_next_action_calls_insert_after_current(self):
+        """Play Next action calls insert_after_current; must NOT clear playlist or play."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+        items = root._discover_list._items
+
+        player.inserted_after_paths = []
+        player.clear_called = False
+        player.play_called = False
+
+        tapped = None
+        for item in items:
+            if item.get("type") == "action" and item.get("kind") in ("similar_artist", "genre_radio"):
+                tapped = item
+                break
+        self.assertIsNotNone(tapped, "Expected an action row to tap")
+        root._play_next_discover_item(tapped)
+        root.update()
+
+        # allow background thread
+        import time
+        time.sleep(0.5)
+        self.assertFalse(player.clear_called, "Play Next must not clear the queue")
+        self.assertFalse(player.play_called, "Play Next must not play")
+        self.assertTrue(len(player.inserted_after_paths) > 0, "Play Next should have inserted tracks")
 
         root._polling = False
         root.destroy()

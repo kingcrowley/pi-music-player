@@ -931,9 +931,11 @@ class Dashboard(tk.Tk):
     def _render_discover_row(self, parent, item: Dict[str, Any]) -> tk.Widget:
         """Render a single row in the Discover ScrollList.
 
-        Supports item types: "header" (label) and "action" (TouchButton).
-        Action items expose "Add to Queue" / "Play Next" via the TouchButton's
-        command; tapping appends to the queue without interrupting playback.
+        Supports item types: "header" (label) and "action" (Play Next +
+        Add to Queue buttons). Each action row shows two ≥48px controls:
+        - "Play Next" inserts after the current track (appends when stopped)
+        - "Add to Queue" appends to the end of the queue
+        Tapping either does not interrupt current playback.
         """
         from ui.widget import TouchButton
         if item["type"] == "header":
@@ -956,12 +958,28 @@ class Dashboard(tk.Tk):
                 anchor="w",
             )
         elif item["type"] == "action":
-            return TouchButton(
-                parent,
-                text=f"{item['label']}   [Add to Queue]",
-                command=lambda i=item: self._add_discover_item_to_queue(i),
-                width=400,
+            # Two buttons: Play Next (inserts after current track) and Add to
+            # Queue (appends to end). Both run on background threads to avoid
+            # freezing the UI, and neither interrupts current playback.
+            # Each is at least the 48px minimum touch target (TOUCH_TARGET_SIZE).
+            btn_width = max(TOUCH_TARGET_SIZE, 120)
+            # Horizontally pack the two buttons with small spacing inside a frame
+            frame = tk.Frame(parent, bg=COLORS["bg"])
+            play_next_btn = TouchButton(
+                frame,
+                text="Play Next",
+                width=btn_width,
+                command=lambda i=item: self._play_next_discover_item(i),
             )
+            add_queue_btn = TouchButton(
+                frame,
+                text="Add to Queue",
+                width=btn_width,
+                command=lambda i=item: self._add_discover_item_to_queue(i),
+            )
+            play_next_btn.pack(side=tk.LEFT, padx=4)
+            add_queue_btn.pack(side=tk.LEFT, padx=4)
+            return frame
         return tk.Frame(parent)
 
     # --- Callback handlers for Discover actions ---
@@ -1016,6 +1034,62 @@ class Dashboard(tk.Tk):
                     self.music_player.add_to_playlist(path)
                 except Exception as e:
                     logger.warning("Failed to add to queue: %s", path)
+
+    def _play_next_discover_item(self, item: Dict[str, Any]) -> None:
+        """Play a Discover item next (insert after current track).
+
+        Uses MPD `addid` to insert the track immediately after the current
+        song. When stopped, appends to the end of the queue instead. Runs on
+        a background thread so the UI never freezes, and never interrupts
+        current playback.
+        """
+        if self._discover is None or self.music_player is None:
+            return
+        kind = item.get("kind")
+        paths: List[str] = []
+
+        if kind == "similar_artist":
+            paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
+        elif kind == "genre_radio":
+            paths = self._discover.get_genre_radio(item["genre"])
+        elif kind == "track":
+            paths = [item["path"]]
+        elif kind == "artist":
+            paths = self._discover.get_tracks_by_artist(item["artist"], limit=20)
+        elif kind == "more":
+            # Show a toast-style status hint that more browsing needs future work.
+            return
+
+        # Limit to DISCOVER_QUEUE_LIMIT so a single tap never floods the queue.
+        paths = paths[:DISCOVER_QUEUE_LIMIT]
+        if not paths:
+            return
+
+        thread = threading.Thread(
+            target=self._play_next_paths,
+            args=(paths,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _play_next_paths(self, paths: List[str]) -> None:
+        """Insert multiple paths after the current track on a background thread.
+
+        Uses MusicPlayer.insert_after_current (which internally calls
+        insert_tracks_after_current) so tracks are placed at position
+        (current_position + 1), pushing existing queue entries forward.
+        When the player is stopped, tracks are appended to the end instead.
+        """
+        if self.music_player is None:
+            return
+        with self._queue_lock:
+            for path in paths:
+                try:
+                    # insert_after_current handles both playing/paused (addid)
+                    # and stopped (append) cases internally.
+                    self.music_player.insert_after_current(path)
+                except Exception as e:
+                    logger.warning("Play Next failed for %s: %s", path, e)
 
     # --- Polling Loop ---
 
