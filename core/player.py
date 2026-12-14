@@ -229,6 +229,19 @@ class MusicPlayer:
         }
         return self._last_known_state
 
+    @staticmethod
+    def _as_text(value: Any) -> str:
+        """Convert an MPD tag to plain text.
+
+        MPD returns a list when a tag has several values; those are joined with
+        ", ". A missing tag (None) becomes "".
+        """
+        if isinstance(value, list):
+            return ", ".join(str(x) for x in value)
+        if value is None:
+            return ""
+        return str(value)
+
     def get_current_song(self) -> Dict[str, Any]:
         """Get information about the currently playing song.
 
@@ -248,18 +261,19 @@ class MusicPlayer:
         if not isinstance(result, dict):
             return {}
 
-        # Normalize keys - MPD returns various formats
+        # Normalize keys - MPD returns various formats. Tags with several
+        # values arrive as lists; callers expect text.
         return {
-            "artist": result.get("artist", ""),
-            "title": result.get("title", ""),
-            "album": result.get("album", ""),
+            "artist": self._as_text(result.get("artist")),
+            "title": self._as_text(result.get("title")),
+            "album": self._as_text(result.get("album")),
             "file": result.get("file", ""),
             "time": result.get("time", ""),
             "duration": result.get("duration", ""),
             "id": result.get("id", ""),
-            "track": result.get("track", ""),
-            "genre": result.get("genre", ""),
-            "date": result.get("date", ""),
+            "track": self._as_text(result.get("track")),
+            "genre": self._as_text(result.get("genre")),
+            "date": self._as_text(result.get("date")),
         }
 
     def play(self) -> bool:
@@ -780,19 +794,13 @@ class MusicPlayer:
         for entry in result or []:
             if "file" not in entry:
                 continue
-            def _as_text(value: Any) -> str:
-                if isinstance(value, list):
-                    return ", ".join(str(x) for x in value)
-                if value is None:
-                    return ""
-                return str(value)
             normalized.append({
                 "path": entry.get("file") or "",
-                "artist": _as_text(entry.get("artist")),
-                "album": _as_text(entry.get("album")),
-                "title": _as_text(entry.get("title")),
-                "genre": _as_text(entry.get("genre")),
-                "time": _as_text(entry.get("time")),
+                "artist": MusicPlayer._as_text(entry.get("artist")),
+                "album": MusicPlayer._as_text(entry.get("album")),
+                "title": MusicPlayer._as_text(entry.get("title")),
+                "genre": MusicPlayer._as_text(entry.get("genre")),
+                "time": MusicPlayer._as_text(entry.get("time")),
             })
         return normalized or []
 
