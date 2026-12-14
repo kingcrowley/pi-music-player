@@ -1033,7 +1033,7 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
   changes; it is not rebuilt on every poll.
 - Play Next and "Add to Queue" coexist as two separate controls per Discover
   action row (each ≥ 48 px); Play Next inserts after the current track using
-  MPD `addid`, appending if nothing is playing.
+  MPD `addid`, appending when stopped.
 - Play Similar queues similar-artist tracks on a background thread; the button
   remains in the swipe flow; taps queue, swipes navigate. If there is nothing
   to queue, it shows a status message instead of failing silently.
@@ -1057,8 +1057,7 @@ For every sequence it asserts the contract: zero or more `drag_move` events, the
   and Genre Radio:
   - read the current queue as entries carrying the status fields
     `song`, `songid`, `playlist` and `playlistlength`;
-  - insert a track after the current one (MPD `addid`), appending when nothing
-    is playing;
+  - insert a track after the current one (MPD `addid`), appending when stopped;
   - append tracks to the queue;
   - play a specific queue entry (tap-to-play);
   - remove specific queue songs (used by the Genre Radio bound).

@@ -121,6 +121,21 @@ def _make_player():
     return player, fake
 
 
+def _install_add_then_drop(fake):
+    """Make fake.addid add the track, then raise ConnectionError.
+
+    This models a reply lost after MPD applied the insertion. Callers using
+    replay=False must not send the addid a second time.
+    """
+    original_addid = fake.addid
+
+    def add_then_drop(uri, position=None):
+        original_addid(uri, position)
+        raise ConnectionError("connection lost after add")
+
+    fake.addid = add_then_drop
+
+
 class GetStatusQueueFieldsTest(unittest.TestCase):
     def test_status_preserves_queue_fields(self):
         player, fake = _make_player()
@@ -223,24 +238,55 @@ class InsertAfterCurrentTest(unittest.TestCase):
         self.assertEqual(fake.files(), ["a.flac", "b.flac", "x.flac"])
         self.assertEqual(new_id, fake.queue[2]["id"])
 
-    def test_appends_if_playback_stops_between_status_reads(self):
+    def test_inserts_after_current_when_paused(self):
         player, fake = _make_player()
         fake.seed(["a.flac", "b.flac", "c.flac"])
-        fake.current_pos = 0
-
-        # First read says playing; by the final read playback has stopped
-        # but MPD still reports song 0 selected. The final response must
-        # govern, so the new track appends instead of inserting after it.
-        responses = iter([
-            {"state": "play", "song": "0", "songid": fake.queue[0]["id"]},
-            {"state": "stop", "song": "0", "songid": fake.queue[0]["id"]},
-        ])
-        fake.status = lambda: next(responses)
+        fake.current_pos = 0  # "a.flac" is the selected song
+        fake.state_override = "pause"
 
         new_id = player.insert_after_current("x.flac")
 
-        self.assertEqual(fake.files(), ["a.flac", "b.flac", "c.flac", "x.flac"])
-        self.assertEqual(new_id, fake.queue[3]["id"])
+        self.assertEqual(fake.files(), ["a.flac", "x.flac", "b.flac", "c.flac"])
+        self.assertEqual(new_id, fake.queue[1]["id"])
+
+
+class InsertTracksAfterCurrentTest(unittest.TestCase):
+    def test_inserts_batch_after_current_when_playing(self):
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac", "c.flac"])
+        fake.current_pos = 0  # "a.flac" is playing
+
+        ids = player.insert_tracks_after_current(["x1.flac", "x2.flac", "x3.flac"])
+
+        self.assertEqual(
+            fake.files(),
+            ["a.flac", "x1.flac", "x2.flac", "x3.flac", "b.flac", "c.flac"],
+        )
+        self.assertEqual(ids, [fake.queue[i]["id"] for i in (1, 2, 3)])
+
+    def test_batch_rejected_middle_path_leaves_no_gap(self):
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac", "c.flac"])
+        fake.current_pos = 0  # "a.flac" is playing
+
+        original_addid = fake.addid
+
+        def rejecting_addid(uri, position=None):
+            if uri == "x2.flac":
+                raise CommandError("path not in database")
+            return original_addid(uri, position)
+
+        fake.addid = rejecting_addid
+
+        ids = player.insert_tracks_after_current(["x1.flac", "x2.flac", "x3.flac"])
+
+        self.assertEqual(
+            fake.files(),
+            ["a.flac", "x1.flac", "x3.flac", "b.flac", "c.flac"],
+        )
+        self.assertEqual(ids[0], fake.queue[1]["id"])
+        self.assertEqual(ids[1], "")
+        self.assertEqual(ids[2], fake.queue[2]["id"])
 
 
 class AddTracksTest(unittest.TestCase):
@@ -484,6 +530,51 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertEqual(len(ids), 3)
         # Queue should still only have the first added track.
         self.assertEqual(fake.files(), ["a.flac", "b.flac"])
+
+    def test_insert_after_current_add_then_drop_is_not_replayed(self):
+        """If addid adds the track but the reply is lost, the non-replaying
+        path reconnects without sending the insertion again."""
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac"])
+        fake.current_pos = 0
+        player.connect = lambda: True
+        _install_add_then_drop(fake)
+
+        new_id = player.insert_after_current("x.flac")
+
+        self.assertEqual(new_id, "")
+        self.assertEqual(fake.files(), ["a.flac", "x.flac", "b.flac"])
+        self.assertEqual(fake.files().count("x.flac"), 1)
+        self.assertTrue(player._connected)
+
+    def test_insert_tracks_after_current_add_then_drop_is_not_replayed(self):
+        """The batch insert path likewise sends each addid only once."""
+        player, fake = _make_player()
+        fake.seed(["a.flac", "b.flac"])
+        fake.current_pos = 0
+        player.connect = lambda: True
+        _install_add_then_drop(fake)
+
+        ids = player.insert_tracks_after_current(["x.flac"])
+
+        self.assertEqual(ids, [""])
+        self.assertEqual(fake.files(), ["a.flac", "x.flac", "b.flac"])
+        self.assertEqual(fake.files().count("x.flac"), 1)
+        self.assertTrue(player._connected)
+
+    def test_add_tracks_add_then_drop_is_not_replayed(self):
+        """add_tracks likewise sends each addid only once after a lost reply."""
+        player, fake = _make_player()
+        fake.seed(["a.flac"])
+        player.connect = lambda: True
+        _install_add_then_drop(fake)
+
+        ids = player.add_tracks(["x.flac"])
+
+        self.assertEqual(ids, [""])
+        self.assertEqual(fake.files(), ["a.flac", "x.flac"])
+        self.assertEqual(fake.files().count("x.flac"), 1)
+        self.assertTrue(player._connected)
 
 
 if __name__ == "__main__":

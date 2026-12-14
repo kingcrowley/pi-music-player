@@ -550,11 +550,12 @@ class MusicPlayer:
         return normalized
 
     def insert_after_current(self, path: str) -> str:
-        """Insert a track immediately after the currently playing song.
+        """Insert a track immediately after the current song.
 
-        Uses MPD `addid` at (current position + 1) so the new track plays
-        next. When nothing is current (player stopped) the track is appended
-        to the end of the queue instead.
+        When the player is playing or paused and a song is selected, uses
+        MPD `addid` at (current position + 1) so the track plays next. When
+        stopped, or when no song is selected, appends to the end of the
+        queue instead.
 
         Args:
             path: Path relative to MPD music directory
@@ -562,37 +563,72 @@ class MusicPlayer:
         Returns:
             The new song id (str), or "" on failure.
         """
-        def _do_insert():
-            """Insert after current (or append), returning the new song id."""
-            if not self.client:
-                return ""
-            status = self.client.status()
-            state = status.get("state", "stop")
-            if state != "play":
-                # Paused or stopped / nothing active: append at end even if
-                # MPD still reports a selected song (it stays selected after
-                # stop). Inserting "after current" while paused is ambiguous,
-                # so Play Next behaves like Add to Queue here.
-                return self.client.addid(path)
-            # State is play: re-read the daemon's current song right before
-            # sending the mutation. Playback may have advanced since the
-            # caller read status, which would make an absolute position stale
-            # (insert after A while B plays would produce [A, X, B, ...] with
-            # X not next). MPD's addid only takes absolute positions, so a
-            # fresh daemon-relative read is the robust interpretation.
-            status = self.client.status()
-            current = status.get("song")
-            # Use state and song from this same final response. If playback
-            # stopped between the two reads, MPD may still report a selected
-            # song; append rather than inserting after it.
-            if status.get("state", "stop") != "play" or current is None:
-                return self.client.addid(path)
-            return self.client.addid(path, int(current) + 1)
+        song_ids = self.insert_tracks_after_current([path])
+        return song_ids[0] if song_ids else ""
 
-        result = self._execute_with_retry(_do_insert, replay=False)
-        if result is False or result is None or isinstance(result, bool):
-            return ""
-        return str(result)
+    def insert_tracks_after_current(self, paths) -> list:
+        """Insert several tracks immediately after the current song.
+
+        The current position is read once, at the start. When the player is
+        playing or paused and a song is selected, tracks are inserted at
+        ``song + 1 + n`` where ``n`` is the number of tracks successfully
+        added so far, preserving their order; a rejected path does not
+        advance ``n``, so it leaves no gap. When stopped, or when no song
+        is selected, tracks are appended to the end of the queue in order.
+
+        Args:
+            paths: Iterable of paths relative to MPD music directory
+
+        Returns:
+            One entry per path, in order: the new song id (str), or "" for a
+            path that could not be added. If the connection is lost, the
+            remaining entries are "" and no further tracks are attempted.
+        """
+        paths = list(paths or [])
+        if not paths:
+            return []
+
+        def _read_status():
+            """Fetch raw status from MPD client."""
+            return self.client.status() if self.client else {}
+
+        status = self._execute_with_retry(_read_status)
+        base_position = None
+        if isinstance(status, dict):
+            state = status.get("state", "stop")
+            current = status.get("song")
+            if state in ("play", "pause") and current is not None:
+                try:
+                    base_position = int(current) + 1
+                except (TypeError, ValueError):
+                    base_position = None
+
+        song_ids = []
+        added = 0
+        for index, path in enumerate(paths):
+            position = None if base_position is None else base_position + added
+
+            def _do_add(p=path, pos=position):
+                """Insert (or append) one track, returning its new song id."""
+                if not self.client:
+                    return ""
+                if pos is None:
+                    return self.client.addid(p)
+                return self.client.addid(p, pos)
+
+            result = self._execute_with_retry(_do_add, replay=False)
+            if result is False or result is None or isinstance(result, bool):
+                # If the connection died, fill the rest with "" and stop so
+                # we don't run connect()'s 150s backoff once per remaining
+                # path while holding the lock.
+                if not self._connected:
+                    song_ids.extend([""] * (len(paths) - index))
+                    return song_ids
+                song_ids.append("")
+            else:
+                song_ids.append(str(result))
+                added += 1
+        return song_ids
 
     def add_tracks(self, paths) -> list:
         """Append several tracks to the queue, returning their song ids.
