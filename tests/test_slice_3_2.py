@@ -15,6 +15,7 @@ import sys
 import tempfile
 import shutil
 import sqlite3
+import tkinter as tk
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -23,6 +24,8 @@ from core.artwork import ArtworkCache
 from core.stats import PlayStats
 from plugins.recommendations.recommendations import MusicPlayerPlugin as RecEngine
 from ui.dashboard import Dashboard, DISCOVER_ROW_LIMIT, DISCOVER_SECTION_LIMIT
+from ui.widget import TouchButton
+from ui.styles import TOUCH_TARGET_SIZE
 
 
 def _make_rec_plugin(db_path: str) -> RecEngine:
@@ -89,6 +92,7 @@ class MockMusicPlayer:
             "file": "/m/g0.flac",
         }
         self.added_paths = []
+        self.inserted_after_paths = []
         self.clear_called = False
         self.play_called = False
 
@@ -100,6 +104,21 @@ class MockMusicPlayer:
 
     def add_to_playlist(self, path):
         self.added_paths.append(path)
+
+    def insert_after_current(self, path):
+        self.inserted_after_paths.append(path)
+
+    def insert_tracks_after_current(self, paths):
+        self.inserted_after_paths.extend(paths)
+        # Return one entry per path: pretend each insertion succeeded
+        # with a unique id.
+        return [str(i) for i in range(len(paths))]
+
+    def add_tracks(self, paths):
+        self.added_paths.extend(paths)
+        # Return one entry per path: pretend each insertion succeeded
+        # with a unique id.
+        return [str(i) for i in range(len(paths))]
 
     def clear_playlist(self):
         self.clear_called = True
@@ -269,6 +288,100 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         root._polling = False
         root.destroy()
 
+    def test_discover_row_has_play_next_and_add_queue_buttons(self):
+        """Each action row renders Play Next, label, and Add to Queue."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+
+        # Find an action row (not header or more)
+        action_item = None
+        for item in root._discover_list._items:
+            if item.get("type") == "action" and item.get("kind") != "more":
+                action_item = item
+                break
+        self.assertIsNotNone(action_item, "Expected an action row")
+
+        # Render the row widget into the inner frame
+        row_widget = root._render_discover_row(root._discover_list._inner, action_item)
+        row_widget.pack(fill=tk.X)
+        root.update()
+
+        # The row should be a Frame containing Play Next, label, and Add to Queue
+        self.assertIsInstance(row_widget, tk.Frame)
+        children = row_widget.winfo_children()
+        self.assertEqual(len(children), 3, "Each action row should have three children: Play Next, label, Add to Queue")
+
+        # First: Play Next button
+        play_next_btn = children[0]
+        self.assertIsInstance(play_next_btn, TouchButton)
+        self.assertEqual(play_next_btn._text, "Play Next")
+
+        # Second: Label showing the recommendation name
+        label = children[1]
+        self.assertIsInstance(label, tk.Label)
+        self.assertEqual(label.cget("text"), action_item.get("label", ""))
+
+        # Third: Add to Queue button
+        add_queue_btn = children[2]
+        self.assertIsInstance(add_queue_btn, TouchButton)
+        self.assertEqual(add_queue_btn._text, "Add to Queue")
+
+        # Both buttons should meet minimum touch target size
+        self.assertGreaterEqual(play_next_btn.winfo_reqwidth(), TOUCH_TARGET_SIZE)
+        self.assertGreaterEqual(add_queue_btn.winfo_reqwidth(), TOUCH_TARGET_SIZE)
+
+        root._polling = False
+        root.destroy()
+
+    def test_play_next_action_calls_insert_after_current(self):
+        """Play Next action calls insert_tracks_after_current; must NOT clear playlist or play."""
+        player = MockMusicPlayer()
+        root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
+        root._toggle_discover()
+        root.update()
+        items = root._discover_list._items
+
+        player.inserted_after_paths = []
+        player.clear_called = False
+        player.play_called = False
+
+        tapped = None
+        for item in items:
+            if item.get("type") == "action" and item.get("kind") in ("similar_artist", "genre_radio"):
+                tapped = item
+                break
+        self.assertIsNotNone(tapped, "Expected an action row to tap")
+
+        # Capture the worker thread created by _play_next_discover_item
+        import ui.dashboard as dashboard_module
+        original_thread = dashboard_module.threading.Thread
+        threads = []
+
+        class CapturingThread(original_thread):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                threads.append(self)
+
+        dashboard_module.threading.Thread = CapturingThread
+        try:
+            root._play_next_discover_item(tapped)
+        finally:
+            dashboard_module.threading.Thread = original_thread
+
+        # Join the worker thread so the insertion has completed
+        for t in threads:
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive(), "Play Next worker thread should finish")
+
+        self.assertFalse(player.clear_called, "Play Next must not clear the queue")
+        self.assertFalse(player.play_called, "Play Next must not play")
+        self.assertTrue(len(player.inserted_after_paths) > 0, "Play Next should have inserted tracks")
+
+        root._polling = False
+        root.destroy()
+
     # -- Plugin public methods -------------------------------------------------
 
     def test_get_genres_and_get_tracks_by_artist(self):
@@ -377,14 +490,15 @@ class DiscoverScaffoldTestCase(unittest.TestCase):
         player = MockMusicPlayer()
         root = _make_dashboard(self.rec_plugin, self.tmpdir, player)
 
-        # Slow down add_to_playlist so the two threads overlap.
-        original_add = player.add_to_playlist
+        # Slow down add_tracks so the two threads overlap.
+        original_add = player.add_tracks
+        added_lock = threading.Lock()
 
-        def slow_add(path):
+        def slow_add_batch(paths):
             time.sleep(0.01)
-            original_add(path)
+            original_add(paths)
 
-        player.add_to_playlist = slow_add
+        player.add_tracks = slow_add_batch
 
         batch_a = [f"/m/a{i}.flac" for i in range(10)]
         batch_b = [f"/m/b{i}.flac" for i in range(10)]
